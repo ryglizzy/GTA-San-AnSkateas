@@ -1,0 +1,42 @@
+# One-handed guns keep their hand aimed within 30 deg of his way of travel
+# (user 2026-10-13: Regular, the Desert Eagle was handed to the left hand
+# whenever he aimed ahead). Regular, rolling, free aim straight ahead (no
+# hand-over: "stays in the right hand"), then the crosshair swung to each
+# side past 30 deg (the hand-over then). SK_AIM_TRACE logs the angle round
+# from his chest; SK_ARM_TRACE the arm (miss, clearance).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+option 6 0                   # regular
+weapon 24 300
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+pad 40 A
+idle 30
+pad 40 A
+idle 30
+env SK_ARM_TRACE 1
+aimhold RB
+idle 50
+screen k-ahead
+env SK_AIM_TRACE 1
+aimhold RB rs=-1,0
+idle 120
+aimhold RB
+idle 20
+env SK_AIM_TRACE 0
+screen k-left
+env SK_AIM_TRACE 1
+aimhold RB rs=1,0
+idle 260
+aimhold RB
+idle 20
+env SK_AIM_TRACE 0
+screen k-right
+aimhold none
+idle 30
+quit

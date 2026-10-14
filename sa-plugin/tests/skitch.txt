@@ -1,0 +1,46 @@
+# Skitching (UpdateSkitch, the engine's tow). Left stick up grabs a car's
+# back in reach, A or B lets go. A parked car: grab, let go at once and stay
+# put behind it (it must not turn solid around him: no bail), grab again;
+# shuffle along its bumper (the camera keeps the car's way: "camera N deg
+# off"); the car pulls away hard (6 m/s^2 to 10 m/s) and takes a sharp
+# corner (1.2 rad/s for 1.3 s), speeds up to 18; he lets go with B and rides
+# free. "Skitch:" / "Skitch trace:" lines; photos of the hold.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 30
+respawn 2000 -2494 13.6 90
+idle 40
+towcar 405 4.2 0             # a Sentinel, its back ~1.9 m ahead
+wait 60
+idle 20
+env SK_ARM_TRACE 1
+aimhold ls=0,1
+idle 20
+aimhold A
+idle 4
+aimhold none
+idle 200                     # let go, stays behind the stopped car: no bail
+aimhold ls=0,1
+idle 30
+aimhold ls=1,0
+idle 90                      # shuffle right along the bumper
+aimhold ls=-1,0
+idle 90                      # and back left
+aimhold none
+idle 30
+shoot skitch-held angles=90,270 dist=2.6 height=0.3 target=1.0
+drive 10 6 0
+idle 150
+drive 10 6 1.2
+idle 78
+drive 18 6 0
+idle 150
+aimhold B
+idle 4
+aimhold none
+idle 200
+quit

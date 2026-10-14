@@ -1,0 +1,43 @@
+# Replay extras (step 5): a 25 m drop on hard breaks his legs (Hall of Meat:
+# X-ray, slow motion); then the replay is played over it. Checks: the X-ray
+# shows in the replay where it showed live ("Test: replay X-ray ..."), the
+# slowed moment plays slowed (the "-N s" counter in the photos / the replay
+# position in "Test: replay" lines), and the skate sounds play with the
+# replay ("Sound: ..." lines after "Replay opened": rolling, the landing, the
+# bail, the board clattering).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+option 0 2                   # difficulty: hard (easy shrugs off drops)
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 150
+pad 20 A                     # a push: rolling before the drop
+idle 120
+respawn 1990 -2494 39 90     # 25 m up
+idle 420                     # the fall, the bail, the X-ray
+replay open
+replay seek 6.4
+replay play
+wait 20
+screen x01
+wait 20
+screen x02
+wait 20
+screen x03
+wait 20
+screen x04
+wait 20
+screen x05
+wait 30
+screen x06
+wait 30
+screen x07
+wait 60
+replay pause
+replay close
+wait 20
+quit

@@ -11,6 +11,11 @@ pub(crate) mod platform;
 pub(crate) use controllers::{ControllerInput, ControllerStatus};
 use skate_core::input::tick::TickInput;
 
+/// SanAnskateas addition: the push button (A or X) is held on the active
+/// controller, as last collected (ground_runtime update.rs: a held first
+/// kick is a little stronger than a tapped one).
+pub(crate) static PUSH_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Resource, Clone, Copy, Debug)]
 pub(crate) struct PublishedTickInput(pub TickInput);
 

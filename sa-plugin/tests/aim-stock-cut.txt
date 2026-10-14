@@ -1,0 +1,46 @@
+# Long guns cut behind the shoulder (DrawHeldGun clip plane). First a deep
+# cut (SK_STOCK_CUT 0.3: the gun visibly cut off 30 cm along the barrel
+# from his shoulder) to prove the plane works, then the real one (0.04):
+# shotgun, AR and combat shotgun aimed and carried, seen from behind (240)
+# where stocks poked out, and riding with one. Photos only.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 25 100                # shotgun
+skate
+idle 30
+ped 7 14 0
+wait 20
+aimhold RB
+wait 60
+env SK_STOCK_CUT 0.3
+wait 3
+shoot cut-deep-shotgun angles=60,240,300 dist=2.2 height=0.4 target=1.3
+env SK_STOCK_CUT 0.04
+wait 3
+shoot cut-shotgun-aim angles=60,240,300 dist=2.2 height=0.4 target=1.3
+aimhold none
+wait 40
+shoot cut-shotgun-carry angles=60,240,300 dist=2.2 height=0.4 target=1.3
+weapon 31 300                # M4
+aimhold RB
+wait 60
+shoot cut-ar-aim angles=60,240,300 dist=2.2 height=0.4 target=1.3
+aimhold none
+wait 40
+shoot cut-ar-carry angles=60,240,300 dist=2.2 height=0.4 target=1.3
+weapon 27 100                # combat shotgun
+aimhold RB
+wait 60
+shoot cut-spas-aim angles=60,240,300 dist=2.2 height=0.4 target=1.3
+aimhold none
+wait 20
+respawn 1990 -2494 13.6 90   # riding with it
+idle 20
+pad 20 A
+idle 50
+shoot cut-spas-riding angles=60,240,300 dist=2.6 height=0.4 target=1.3
+idle 10
+quit

@@ -1,0 +1,46 @@
+﻿# Shots in replays (user 2026-10-12, option B part 1: "the guns also do not
+# fire properly" in replays). Fires the M4 at a ped ahead (impacts: blood on
+# him, dust past him), then the shotgun at the ground, opens the replay:
+# paused mid-burst (GTA's tracers as they were then), played (the smoke,
+# impacts and gunshots made again: "Replay: shots played at" lines), and
+# rewound (tracers still drawn for each moment). Log: "Replay opened: ...
+# shots: N guns fired, N tracers, N impacts".
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 31 500                # M4
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 120
+ped 7 14 0
+wait 30
+aimhold RB
+idle 30
+screen live-aimed
+aimhold RB LB
+idle 12
+screen live-firing
+idle 30
+aimhold none
+idle 60
+replay open
+wait 10
+replay seek -1.4
+wait 5
+screen replay-paused-mid-burst
+replay seek -1.38
+wait 5
+screen replay-paused-next-frame
+replay seek -2.0
+wait 5
+replay play
+wait 50
+screen replay-playing-burst
+wait 30
+screen replay-playing-after
+replay close
+wait 10
+quit

@@ -1,6 +1,7 @@
 # GTA San AnSkateas
 
-**Major v1.1 Update Released!**
+**Major v1.2 Update Released!** Replays, Hall of Meat, guns on the board,
+skitching, the object dropper and more: see the zip's `README.txt`.
 
 Skate 3 skating inside GTA San Andreas. Press **J** (or **L3 + R3** on a
 controller) and CJ gets on a skateboard driven by the Skate 3 engine, riding
@@ -27,12 +28,16 @@ own copies of both games.
 4. **Install.** Download the zip from **Releases**, unzip it, double-click
    `Setup.cmd`, and pick your GTA folder and your `default.xex`.
 5. **Play.** In game, when "Skate 3 is ready" shows, press **J** (or **L3 + R3**).
-   Pause, then **Options > SAN ANSKATEAS** for Difficulty, Camera and Trucks.
+   Pause, then **Options > SAN ANSKATEAS** for Difficulty, Camera, Trucks,
+   Stance and more.
 
-**Updating from 1.0?** Unzip the new version anywhere and run its `Setup.cmd`.
+**Updating from 1.0 or 1.1?** Unzip the new version anywhere and run its `Setup.cmd`.
 It keeps your settings (adding the new ones) and your Skate data, and asks for
-`default.xex` once to make Skate 3's sounds. Difficulty moves from Normal (1.0's
-default) to Easy, the new default, once; change it in the pause menu any time.
+`default.xex` once to make what's new (from 1.1: the object dropper's ramps and
+Hall of Meat's bones; from 1.0 also Skate 3's sounds). Difficulty moves from
+Normal (1.0's default) to Easy, the new default, once. **CJ now rides Regular
+(left foot forward) by default**; 1.1 always rode Goofy, which you can pick
+again under Options > SAN ANSKATEAS > STANCE.
 
 The zip's `README.txt` has the same steps in more detail, what's new, and troubleshooting.
 

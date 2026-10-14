@@ -7,6 +7,7 @@ use super::{
     skeleton_animation_record::{AnimationPartTransform, IDENTITY, compose_affine},
 };
 use crate::{math::Vector3, trigonometry};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 #[derive(Clone, Debug)]
 pub struct SkeletonRootFrames {
@@ -69,12 +70,14 @@ impl SkeletonRootFrames {
         animation_board: &AnimationPartTransform,
         reckoning: &AnimationPartTransform,
     ) {
+        let kept = (self.animation_to_board, self.animation_to_world, self.board[3]); // SanAnskateas addition (the guard below)
         self.previous_board_position = self.board[3];
         self.board = board;
         self.inverse_board = inverse_rigid(&board);
         self.predicted_board_position = self.supplied_prediction.take().unwrap_or_else(|| {
             std::array::from_fn(|i| board_velocity[i].mul_add(time_step, board[3][i]))
         });
+        let heading_retaken = self.initialize_heading; // SanAnskateas addition (the guard's note)
         if self.initialize_heading {
             //8296EC98 uses one rsqrt refinement, angle in[0,2pi], not atan2.
             let at = Vector3::new(animation_board[2][0], 0.0, animation_board[2][2]);
@@ -109,6 +112,89 @@ impl SkeletonRootFrames {
         self.animation_to_world =
             orthonormalize(compose_affine(&world_translation, &self.animation_to_board));
         self.world_to_animation = inverse_rigid(&self.animation_to_world);
+        // SanAnskateas addition: the KnownAir guard (skeleton_air_frames.rs)
+        // for the ground/physics path. Two engine stops (2026-10-09, once
+        // right after a session-marker reset, once dropping off a bench's
+        // edge) had this frame NaN, then the COM frames and torque. Keep the
+        // last good frame, moved with the board, and note which input was bad.
+        if is_finite_frame(&self.animation_to_world)
+            && is_finite_frame(&self.world_to_animation)
+            && is_finite_frame(&self.animation_to_board)
+        {
+            GROUND_TRIPS.store(0, Ordering::Relaxed);
+            return;
+        }
+        note_trip(&GROUND_TRIPS, || {
+            format!(
+                "skeleton root NaN caught (ground update): board {}, animation board {}, reckoning {}, heading {}{}, predicted position {}",
+                frame_state(&board),
+                frame_state(animation_board),
+                frame_state(reckoning),
+                frame_state(&self.heading_alignment),
+                if heading_retaken { " (just taken)" } else { "" },
+                vector_state(self.predicted_board_position),
+            )
+        });
+        self.animation_to_board = if is_finite_frame(&kept.0) { kept.0 } else { IDENTITY };
+        let mut keep = kept.1;
+        let moved: [f32; 4] = std::array::from_fn(|i| board[3][i] - kept.2[i]);
+        if is_finite_frame(&keep) && moved.iter().all(|v| v.is_finite()) {
+            for i in 0..3 {
+                keep[3][i] += moved[i];
+            }
+        } else {
+            keep = IDENTITY;
+            keep[3] = self.predicted_board_position;
+        }
+        if !is_finite_frame(&self.heading_alignment) {
+            self.heading_alignment = IDENTITY;
+            self.initialize_heading = true;
+        }
+        self.animation_to_world = keep;
+        self.world_to_animation = inverse_rigid(&keep);
+    }
+}
+
+/// SanAnskateas addition: consecutive NaN frames each guard caught; a note
+/// goes to the host's log on the first one and every 120th after it.
+pub(crate) static GROUND_TRIPS: AtomicU32 = AtomicU32::new(0);
+pub(crate) static AIR_TRIPS: AtomicU32 = AtomicU32::new(0);
+pub(crate) static PLANT_TRIPS: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn note_trip(trips: &AtomicU32, text: impl FnOnce() -> String) {
+    let n = trips.fetch_add(1, Ordering::Relaxed);
+    if n % 120 == 0 {
+        let mut text = text();
+        if n > 0 {
+            text += &format!(" (still, {} frames in a row)", n + 1);
+        }
+        crate::notes::note(text);
+    }
+}
+
+pub(crate) fn is_finite_frame(m: &AnimationPartTransform) -> bool {
+    m.iter().flatten().all(|v| v.is_finite())
+}
+
+/// "ok", "NaN" or "degenerate (axes ...)" for a note.
+pub(crate) fn frame_state(m: &AnimationPartTransform) -> String {
+    if !is_finite_frame(m) {
+        return "NaN".into();
+    }
+    let length = |a: [f32; 4]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let axes = [length(m[0]), length(m[1]), length(m[2])];
+    if axes.iter().any(|&l| l < 1e-3) {
+        format!("degenerate (axes {:.3} {:.3} {:.3})", axes[0], axes[1], axes[2])
+    } else {
+        "ok".into()
+    }
+}
+
+pub(crate) fn vector_state(v: [f32; 4]) -> String {
+    if v[..3].iter().all(|x| x.is_finite()) {
+        format!("{:.2} {:.2} {:.2}", v[0], v[1], v[2])
+    } else {
+        "NaN".into()
     }
 }
 

@@ -49,24 +49,60 @@ impl ReckoningFrames {
         }
     }
 
+    /// SanAnskateas addition: every frame and the heading are finite numbers
+    /// (a respawn starts them again when not: see input_teleport.rs).
+    pub fn finite(&self) -> bool {
+        [&self.ground, &self.system, &self.unflipped, &self.inverse_system, &self.body_flip]
+            .iter()
+            .all(|m| m.iter().flatten().all(|v| v.is_finite()))
+            && self.heading.iter().all(|v| v.is_finite())
+            && self.lateral_tilt.iter().all(|v| v.is_finite())
+            && self.target_lean_angle.is_finite()
+    }
+
     ///82D8D688. Cross products use the unnormalized intermediate axis;
     ///normalization has two refinements and no epsilon fallback in this leaf.
     pub fn calculate_transform(&mut self, up: [f32; 4], ground_normal: [f32; 4]) {
-        let right = cross(up, self.heading);
-        let forward = cross(right, up);
-        self.heading = normalize(forward);
-        self.system[0] = normalize(right);
-        self.system[1] = up;
-        self.system[2] = self.heading;
-        self.unflipped = self.system;
-        self.system = compose_affine(&self.body_flip, &self.system);
-        self.inverse_system = inverse(&self.system);
+        // SanAnskateas addition: the native leaf has no fallback when `up`
+        // (or the ground normal) lines up with the heading, and normalizing
+        // the zero cross product made the frames NaN (a wall straight ahead
+        // as the predicted landing surface, in GTA's small interiors: user
+        // 2026-10-09, "Non-finite torque_acceleration" mid-air in a bar).
+        // Then the previous right axis stands in for the heading's; with no
+        // usable axis at all, the previous frame is kept. Unchanged otherwise.
+        let mut right = cross(up, self.heading);
+        if !usable(right) {
+            note_kept(|| format!("reckoning: up {up:?} lined up with heading {:?}; previous right used", self.heading));
+            right = cross(up, cross(self.unflipped[0], up));
+        }
+        if usable(right) && usable(up) {
+            let forward = cross(right, up);
+            self.heading = normalize(forward);
+            self.system[0] = normalize(right);
+            self.system[1] = up;
+            self.system[2] = self.heading;
+            self.unflipped = self.system;
+            self.system = compose_affine(&self.body_flip, &self.system);
+            self.inverse_system = inverse(&self.system);
+        } else {
+            let heading = self.heading;
+            note_kept(|| format!("reckoning frame kept: up {up:?} has no usable axis against heading {heading:?}"));
+        }
 
-        let ground_right = cross(ground_normal, self.heading);
-        let ground_forward = cross(ground_right, ground_normal);
-        self.ground[0] = normalize(ground_right);
-        self.ground[1] = ground_normal;
-        self.ground[2] = normalize(ground_forward);
+        let mut ground_right = cross(ground_normal, self.heading);
+        if !usable(ground_right) {
+            note_kept(|| format!("reckoning: ground normal {ground_normal:?} lined up with heading {:?}; previous right used", self.heading));
+            ground_right = cross(ground_normal, cross(self.unflipped[0], ground_normal));
+        }
+        if usable(ground_right) && usable(ground_normal) {
+            let ground_forward = cross(ground_right, ground_normal);
+            self.ground[0] = normalize(ground_right);
+            self.ground[1] = ground_normal;
+            self.ground[2] = normalize(ground_forward);
+        } else {
+            let heading = self.heading;
+            note_kept(|| format!("reckoning ground frame kept: normal {ground_normal:?} against heading {heading:?}"));
+        }
     }
 
     ///82D8D930. Signed angle is wrapped by fraction/floor, not scalar atan2.
@@ -127,6 +163,22 @@ impl ReckoningFrames {
             -angle_tilt
         };
         self.lateral_tilt = [up_tilt * signed, 0.0, 0.0, 0.0];
+    }
+}
+
+/// SanAnskateas addition: a vector `normalize` can take (finite, not ~zero).
+fn usable(value: [f32; 4]) -> bool {
+    let squared = dot3(value, value);
+    squared.is_finite() && squared > 1e-12
+}
+
+/// SanAnskateas addition: a kept frame is noted once, then every 120th time
+/// in a row at most (it can repeat each step while the axes stay lined up).
+fn note_kept(text: impl FnOnce() -> String) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static KEPT: AtomicU32 = AtomicU32::new(0);
+    if KEPT.fetch_add(1, Ordering::Relaxed) % 120 == 0 {
+        crate::notes::note(text());
     }
 }
 

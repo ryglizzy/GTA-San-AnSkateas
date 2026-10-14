@@ -7,6 +7,7 @@ const CLASS: &str = "camera_shots";
 const CLASS_HASH: u64 = 0xf27dd93e059ef6cb;
 const RADIANS: f32 = f32::from_bits(0x3c8efa35);
 
+#[derive(Clone)] // SanAnskateas addition: replay cameras share the gameplay camera's
 pub(crate) struct StockShots(BTreeMap<String, ShotDefinition>);
 
 impl StockShots {
@@ -151,10 +152,27 @@ impl StockShots {
 
 impl ShotDatabase for StockShots {
     fn load(&self, name: &str) -> Result<ShotDefinition, String> {
+        let lower = name.to_ascii_lowercase();
+        if let Some(shot) = self.0.get(&lower) {
+            return Ok(shot.clone());
+        }
+        // SanAnskateas addition (replays): Skate 3's replay graphs name
+        // "LowOllie" where its collections have "low_ollie": names that only
+        // differ by underscores are the same shot. (Only reached for names the
+        // stock gameplay graph never uses: it finds all of its shots above.)
+        let bare = lower.replace('_', "");
         self.0
-            .get(&name.to_ascii_lowercase())
-            .cloned()
+            .iter()
+            .find(|(key, _)| key.replace('_', "") == bare)
+            .map(|(_, shot)| shot.clone())
             .ok_or_else(|| format!("Missing stock camera shot {name}"))
+    }
+}
+
+impl StockShots {
+    /// SanAnskateas addition: whether `name` is a shot `load` finds.
+    pub fn has(&self, name: &str) -> bool {
+        self.load(name).is_ok()
     }
 }
 

@@ -1,0 +1,54 @@
+# The pistol changing hands (AimBody, UpdateAim): aimed in the right hand,
+# then made to go to the left (SK_PISTOL_HAND forces the hand for photos:
+# from this stance a target in view is always on his right): mid-hand-over,
+# aimed left-handed (GTA's own gun drawn on the left hand), firing from it.
+# Then the silenced pistol, and the same while riding. Log: "Aim: pistol to
+# the left hand", "Aim: shot ...".
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 300                # pistol
+skate
+idle 30
+ped 7 14 0
+wait 20
+aimhold RB
+wait 25
+shoot hands-right angles=60,300 dist=2.4 height=0.5 target=1.2
+env SK_PISTOL_HAND 1
+wait 9
+shoot hands-swap-mid angles=60,300 dist=2.4 height=0.5 target=1.2
+wait 25
+shoot hands-left angles=60,120,240,300 dist=2.4 height=0.5 target=1.2
+aimhold RB LB
+wait 60
+aimhold none
+pedlog
+env SK_PISTOL_HAND -1
+wait 30
+weapon 23 300                # silenced pistol
+env SK_PISTOL_HAND 1
+aimhold RB
+wait 40
+shoot hands-silenced-left angles=60,300 dist=2.4 height=0.5 target=1.2
+aimhold none
+wait 20
+respawn 1990 -2494 13.6 90   # riding, left-handed
+idle 20
+pad 20 A
+idle 30
+pad 20 A
+idle 20
+aimhold RB
+idle 40
+shoot hands-ride-left angles=60,300 dist=2.6 height=0.5 target=1.2
+env SK_PISTOL_HAND 0
+idle 12
+shoot hands-ride-swap angles=60,300 dist=2.6 height=0.5 target=1.2
+idle 30
+shoot hands-ride-right angles=60,300 dist=2.6 height=0.5 target=1.2
+aimhold none
+idle 30
+quit

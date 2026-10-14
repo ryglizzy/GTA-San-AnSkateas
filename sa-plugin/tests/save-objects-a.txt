@@ -1,0 +1,26 @@
+# SAVE PLACED OBJECTS (user 2026-10-13), part A: place two objects, save in
+# slot 7 as the menu does (our file beside it, GTA's save without them), and
+# in slot 6 with GTA's save alone (does GTA keep mission objects of ours?).
+# Part B (save-objects-b.txt) loads slot 7, part C (save-objects-c.txt) slot 6.
+# Slots 6 and 7 must be empty (test saves; delete them afterwards).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+option 7 1                   # SAVE PLACED OBJECTS: ENABLED
+skate
+idle 30
+drop 5 6 0 90 0 0
+drop 2 10 3 0 0 0
+idle 30
+unskate
+wait 60
+droplog
+savegame 7
+droplog                      # back in GTA's world after the save
+wait 30
+screen saved
+savegame 6 raw
+droplog
+quit

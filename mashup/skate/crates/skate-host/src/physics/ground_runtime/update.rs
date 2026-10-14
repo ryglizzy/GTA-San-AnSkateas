@@ -1,4 +1,4 @@
-//! Ordinary Ground82D37C88 executes persistent controller updates and actual
+﻿//! Ordinary Ground82D37C88 executes persistent controller updates and actual
 //!body forces before prediction and IK publication. Ground's handplant query
 //!82D38430 is dispatched by ground_phase through the retained Handplant owner.
 use super::{
@@ -18,6 +18,20 @@ use skate_core::{
     player::input_phase::ProcessedPhysicsInput,
     riding::grounded::state::{board::GroundBoardOutcome, motion},
 };
+
+/// SanAnskateas addition: kicks starting slower than this (m/s) aim at half
+/// their speed; env `SK_SOFT_KICK` overrides it (0 turns it off).
+fn soft_kick_below() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("SK_SOFT_KICK").ok().and_then(|s| s.parse().ok()).unwrap_or(1.5))
+}
+
+/// SanAnskateas addition: that first kick's share while the button is held
+/// (tapped: half); env `SK_SOFT_KICK_HELD` overrides.
+fn soft_kick_held() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("SK_SOFT_KICK_HELD").ok().and_then(|s| s.parse().ok()).unwrap_or(0.65))
+}
 
 pub(crate) struct GroundUpdateFrame<'a> {
     pub processed: &'a ProcessedPhysicsInput,
@@ -71,7 +85,7 @@ impl GroundState {
             p.flags_2476,
             pumping_mode,
         );
-        let input = settings.input(
+        let mut input = settings.input(
             frame.toolkit,
             p,
             frame.animation,
@@ -82,6 +96,23 @@ impl GroundState {
             frame.base_trucks,
             frame.extra,
         );
+        // SanAnskateas addition: a kick started from nearly standing still
+        // aims at half its speed (user 2026-10-10: the first push was "way
+        // too fast, needs another push before the first one that is half the
+        // speed"); the next kick, already rolling, gets the usual first one.
+        // The target is the push animation's PushSpeed, set only while its
+        // foot is down.
+        let kicking = input.propulsion.target_speed > 0.0;
+        if kicking && !self.kick_active {
+            self.kick_soft = input.propulsion.signed_speed.abs() < soft_kick_below();
+        }
+        self.kick_active = kicking;
+        if kicking && self.kick_soft {
+            // Holding the push button a little stronger (user: hold 4.0
+            // m/s, tap as it is).
+            let held = crate::input::PUSH_HELD.load(std::sync::atomic::Ordering::Relaxed);
+            input.propulsion.target_speed *= if held { soft_kick_held() } else { 0.5 };
+        }
         let controllers = GroundControllers {
             speed_wobble: &mut self.wobble,
             truck_steering: &mut self.steering,

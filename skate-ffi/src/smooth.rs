@@ -51,6 +51,131 @@ fn normal(t: &[Vec3; 3]) -> Vec3 {
     (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero()
 }
 
+/// A curb step: street this much (metres) below a walkable top's open edge,
+/// just past it, with nothing across the step, gets a face.
+pub const STEP_MIN: f32 = 0.07;
+pub const STEP_MAX: f32 = 0.40;
+
+/// Closes curb steps San Andreas left open. GTA collision is two-sided and
+/// its cars and peds climb curbs anyway, so most curbs are a sidewalk top
+/// and a street with nothing between them (2026-10-09: 200-985 m of curb
+/// per test world, against 58-357 m with a face). Skate's triangles are
+/// one-sided, so a fast board went straight in under the sidewalk top and
+/// the body bailed a quarter second later inside it. For every open edge of
+/// a walkable top with street STEP_MIN..STEP_MAX lower 15 cm past it (and
+/// as low 5 cm past it: a step, not a hill going on down) and no face
+/// across the step, a wall from the edge down to 5 cm under the street,
+/// turned out at the street. Added after the rails are found, so lips are
+/// unchanged. Returns how many walls and their length (metres).
+pub fn close_steps(tris: &mut Vec<[Vec3; 3]>, scale: f32) -> (usize, f32) {
+    let cell = 2.0 * scale;
+    let cell_of = |v: Vec3| ((v.x / cell).floor() as i32, (v.y / cell).floor() as i32);
+    let walk: Vec<usize> = (0..tris.len()).filter(|&i| normal(&tris[i]).z > 0.9).collect();
+    // Every triangle by 2D cell (for the probes), and edges by their owners.
+    let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::default();
+    for (i, t) in tris.iter().enumerate() {
+        let (lo, hi) = (cell_of(t[0].min(t[1]).min(t[2])), cell_of(t[0].max(t[1]).max(t[2])));
+        for x in lo.0..=hi.0 {
+            for y in lo.1..=hi.1 {
+                grid.entry((x, y)).or_default().push(i);
+            }
+        }
+    }
+    let key = |v: Vec3| (v / scale * 50.).round().as_ivec3().to_array(); // 2 cm
+    let mut owners: HashMap<([i32; 3], [i32; 3]), Vec<usize>> = HashMap::default();
+    for (i, t) in tris.iter().enumerate() {
+        for e in 0..3 {
+            let (a, b) = (key(t[e]), key(t[(e + 1) % 3]));
+            owners.entry(if a < b { (a, b) } else { (b, a) }).or_default().push(i);
+        }
+    }
+    let is_walk = |i: usize| normal(&tris[i]).z > 0.9;
+    // The highest walkable ground under p within [to, from].
+    let ground_under = |p: Vec3, from: f32, to: f32| -> Option<f32> {
+        grid.get(&cell_of(p))?
+            .iter()
+            .filter(|&&i| is_walk(i))
+            .filter_map(|&i| {
+                let [a, b, c] = tris[i];
+                let d = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+                if d.abs() < 1e-12 {
+                    return None;
+                }
+                let wa = ((b.y - c.y) * (p.x - c.x) + (c.x - b.x) * (p.y - c.y)) / d;
+                let wb = ((c.y - a.y) * (p.x - c.x) + (a.x - c.x) * (p.y - c.y)) / d;
+                let wc = 1. - wa - wb;
+                (wa >= 0. && wb >= 0. && wc >= 0.).then(|| wa * a.z + wb * b.z + wc * c.z)
+            })
+            .filter(|z| (to..=from).contains(z))
+            .reduce(f32::max)
+    };
+    // Whether any triangle crosses the segment a..b (either side facing).
+    let crossed = |a: Vec3, b: Vec3| -> bool {
+        let Some(near) = grid.get(&cell_of((a + b) * 0.5)) else { return false };
+        near.iter().any(|&i| {
+            let t = &tris[i];
+            let (e1, e2, dir) = (t[1] - t[0], t[2] - t[0], b - a);
+            let p = dir.cross(e2);
+            let det = e1.dot(p);
+            if det.abs() < 1e-12 {
+                return false;
+            }
+            let s = a - t[0];
+            let u = s.dot(p) / det;
+            let q = s.cross(e1);
+            let v = dir.dot(q) / det;
+            let w = e2.dot(q) / det;
+            (0. ..=1.).contains(&u) && v >= 0. && u + v <= 1. && (0. ..=1.).contains(&w)
+        })
+    };
+    let (out_reach, below) = (0.15 * scale, 0.05 * scale);
+    let (min_step, max_step) = (STEP_MIN * scale, STEP_MAX * scale);
+    let mut walls: Vec<[Vec3; 3]> = Vec::new();
+    let mut length = 0.;
+    for &i in &walk {
+        let t = tris[i];
+        let centroid = (t[0] + t[1] + t[2]) / 3.;
+        for e in 0..3 {
+            let (a, b) = (t[e], t[(e + 1) % 3]);
+            let (ka, kb) = (key(a), key(b));
+            let sharers = &owners[&if ka < kb { (ka, kb) } else { (kb, ka) }];
+            if sharers.iter().any(|&j| j != i) || (b - a).with_z(0.).length() < 0.05 * scale {
+                continue; // something already meets this edge (another top, or a face down)
+            }
+            let mid = (a + b) * 0.5;
+            let along = (b - a).with_z(0.).normalize_or_zero();
+            let mut out = Vec3::new(-along.y, along.x, 0.);
+            if out.dot(centroid - mid) > 0. {
+                out = -out;
+            }
+            let Some(street) = ground_under(mid + out * out_reach, mid.z - min_step, mid.z - max_step) else { continue };
+            // A step, not a hill going on down: the full drop already 5 cm out.
+            let Some(near) = ground_under(mid + out * (out_reach / 3.), mid.z - min_step * 0.8, mid.z - max_step) else { continue };
+            if (near - street).abs() > 0.03 * scale {
+                continue;
+            }
+            let half = (mid.z - street) * 0.5;
+            if crossed(mid - out * out_reach - Vec3::Z * half, mid + out * out_reach - Vec3::Z * half) {
+                continue; // a face across the step that doesn't share the edge
+            }
+            let low = |p: Vec3| {
+                let z = ground_under(p + out * out_reach, p.z - min_step, p.z - max_step).unwrap_or(street + (p.z - mid.z));
+                Vec3::new(p.x, p.y, z - below)
+            };
+            let (la, lb) = (low(a), low(b));
+            let mut quad = [[a, b, lb], [a, lb, la]];
+            if (quad[0][1] - quad[0][0]).cross(quad[0][2] - quad[0][0]).dot(out) < 0. {
+                quad = [[a, lb, b], [a, la, lb]];
+            }
+            walls.extend(quad);
+            length += (b - a).with_z(0.).length() / scale;
+        }
+    }
+    let count = walls.len() / 2;
+    tris.extend(walls);
+    (count, length)
+}
+
 /// Drops triangles that repeat another one (same corners to the millimetre,
 /// facing the same way): GTA's map often has the same piece more than once
 /// in one spot (the Lombard test ledge four times over), and every copy
@@ -544,6 +669,203 @@ mod tests {
     fn rails_of(tris: &[[Vec3; 3]]) -> Vec<Vec<Vec3>> {
         let inches: Vec<[Vec3; 3]> = tris.iter().map(|t| t.map(|v| v * INCH)).collect();
         crate::rails::find(&inches).0.into_iter().map(|r| r.into_iter().map(|p| p / INCH).collect()).collect()
+    }
+
+    /// Curb faces (near-vertical, 8-25 cm tall, walkable ground along their
+    /// top and bottom edges) and which way they face: out at the street (what
+    /// one-sided Skate collision needs) or in, under the sidewalk.
+    #[test]
+    fn curb_faces() {
+        for name in ["lombard", "calton", "pershing", "runway", "sf-a", "sf-c", "sf-d", "sf-e", "sf-f"] {
+            let Some(tris) = load(name) else { continue };
+            let normal = |t: &[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+            let walkable: Vec<(Vec3, Vec3)> = tris
+                .iter()
+                .filter(|t| normal(t).z > 0.9)
+                .map(|t| ((t[0] + t[1] + t[2]) / 3., t[0].min(t[1]).min(t[2])))
+                .collect();
+            let (mut out, mut inward, mut shown) = (0, 0, 0);
+            for t in &tris {
+                let n = normal(t);
+                let (lo, hi) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+                let height = hi.z - lo.z;
+                let length = (hi - lo).with_z(0.).length();
+                if n.z.abs() > 0.3 || !(0.08..=0.25).contains(&height) || length < 0.3 {
+                    continue;
+                }
+                let mid = (lo + hi) * 0.5;
+                // The sidewalk: walkable faces near its top, within 1.5 m.
+                let top = walkable.iter().filter(|(c, _)| (c.z - hi.z).abs() < 0.03 && (*c - mid).with_z(0.).length() < 1.5);
+                let side: Vec3 = top.map(|(c, _)| (*c - mid).with_z(0.)).sum();
+                let street = walkable.iter().any(|(c, _)| (c.z - lo.z).abs() < 0.03 && (*c - mid).with_z(0.).length() < 1.5);
+                if side.length() < 1e-3 || !street {
+                    continue;
+                }
+                if n.with_z(0.).dot(side) > 0. {
+                    inward += 1;
+                    if shown < 4 {
+                        shown += 1;
+                        println!("{name}: inward curb face at {:.2} {:.2} z {:.2}..{:.2}, normal {:.2} {:.2} {:.2}", mid.x, mid.y, lo.z, hi.z, n.x, n.y, n.z);
+                    }
+                } else {
+                    out += 1;
+                }
+            }
+            println!("{name}: {out} curb faces face the street, {inward} face into the curb");
+        }
+    }
+
+    /// Whether the segment from `a` to `b` crosses triangle `t` (either side).
+    fn segment_hits(a: Vec3, b: Vec3, t: &[Vec3; 3]) -> bool {
+        let (e1, e2, dir) = (t[1] - t[0], t[2] - t[0], b - a);
+        let p = dir.cross(e2);
+        let det = e1.dot(p);
+        if det.abs() < 1e-9 {
+            return false;
+        }
+        let inv = 1. / det;
+        let s = a - t[0];
+        let u = s.dot(p) * inv;
+        let q = s.cross(e1);
+        let v = dir.dot(q) * inv;
+        let w = e2.dot(q) * inv;
+        (0. ..=1.).contains(&u) && v >= 0. && u + v <= 1. && (0. ..=1.).contains(&w)
+    }
+
+    /// Curb steps: an open edge of a walkable top with walkable ground 8-25
+    /// cm lower just past it, and what closes the step along that edge: a
+    /// face turned out at the street, one turned in, a sloped one, or nothing.
+    #[test]
+    fn curb_steps() {
+        for (name, closed) in ["lombard", "calton", "pershing", "sf-a", "sf-c", "sf-d", "sf-e", "sf-f"].iter().flat_map(|n| [(*n, false), (*n, true)]) {
+            let Some(mut tris) = load(name) else { continue };
+            let mut report = Report::default(); // as prepare_world readies a world
+            weld(&mut tris, 1.0, &mut report);
+            drop_copies(&mut tris, 1.0);
+            if closed {
+                let (walls, metres) = close_steps(&mut tris, 1.0);
+                println!("{name}: close_steps added {walls} walls, {metres:.0} m");
+            }
+            let normal = |t: &[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+            let walk: Vec<usize> = (0..tris.len()).filter(|&i| normal(&tris[i]).z > 0.9).collect();
+            let key = |v: Vec3| (v * 50.).round().as_ivec3().to_array(); // 2 cm
+            let mut owners: std::collections::HashMap<([i32; 3], [i32; 3]), Vec<usize>> = Default::default();
+            for (i, t) in tris.iter().enumerate() {
+                for e in 0..3 {
+                    let (a, b) = (key(t[e]), key(t[(e + 1) % 3]));
+                    owners.entry(if a < b { (a, b) } else { (b, a) }).or_default().push(i);
+                }
+            }
+            let ground_under = |p: Vec3, from: f32, to: f32| -> Option<f32> {
+                walk.iter()
+                    .filter_map(|&i| {
+                        let t = &tris[i];
+                        let (a, b, c) = (t[0], t[1], t[2]);
+                        let d = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+                        if d.abs() < 1e-9 {
+                            return None;
+                        }
+                        let wa = ((b.y - c.y) * (p.x - c.x) + (c.x - b.x) * (p.y - c.y)) / d;
+                        let wb = ((c.y - a.y) * (p.x - c.x) + (a.x - c.x) * (p.y - c.y)) / d;
+                        let wc = 1. - wa - wb;
+                        (wa >= 0. && wb >= 0. && wc >= 0.).then(|| wa * a.z + wb * b.z + wc * c.z)
+                    })
+                    .filter(|z| (to..=from).contains(z))
+                    .reduce(f32::max)
+            };
+            let mut counts = [0usize; 4]; // out, in, sloped, none
+            let mut length = [0f32; 4];
+            let mut shown = 0;
+            for &i in &walk {
+                let t = &tris[i];
+                let centroid = (t[0] + t[1] + t[2]) / 3.;
+                for e in 0..3 {
+                    let (a, b) = (t[e], t[(e + 1) % 3]);
+                    let (ka, kb) = (key(a), key(b));
+                    let k = if ka < kb { (ka, kb) } else { (kb, ka) };
+                    let sharers = &owners[&k];
+                    if sharers.iter().any(|&j| j != i && walk.contains(&j)) || (b - a).with_z(0.).length() < 0.3 {
+                        continue; // not an open edge of the top
+                    }
+                    let mid = (a + b) * 0.5;
+                    let along = (b - a).with_z(0.).normalize_or_zero();
+                    let mut out = Vec3::new(-along.y, along.x, 0.);
+                    if out.dot(centroid - mid) > 0. {
+                        out = -out;
+                    }
+                    if ground_under(mid + out * 0.15, mid.z - 0.08, mid.z - 0.25).is_none() {
+                        continue; // no street 8-25 cm below just past it
+                    }
+                    let mut closer = sharers.iter().filter(|&&j| j != i).map(|&j| normal(&tris[j])).next();
+                    if closer.is_none() {
+                        // A face across the step that doesn't share the edge's
+                        // corners: a line 5 cm under the top, 10 cm either side.
+                        let (from, to) = (mid - out * 0.10 - Vec3::Z * 0.05, mid + out * 0.10 - Vec3::Z * 0.05);
+                        closer = tris.iter().find(|t| segment_hits(from, to, t)).map(normal);
+                    }
+                    let kind = match closer {
+                        None => 3,
+                        Some(n) if n.z.abs() >= 0.3 => 2,
+                        Some(n) if n.dot(out) > 0. => 0,
+                        Some(_) => 1,
+                    };
+                    counts[kind] += 1;
+                    length[kind] += (b - a).with_z(0.).length();
+                    if (if name == "sf-c" { kind == 0 && (b - a).with_z(0.).length() > 3. } else { kind != 0 }) && shown < 3 && !closed {
+                        shown += 1;
+                        let street = ground_under(mid + out * 0.15, mid.z - 0.08, mid.z - 0.25).unwrap_or(f32::NAN);
+                        println!(
+                            "  {name}: {} at {:.2} {:.2} z {:.2}, street {:.2} that way: {:.2} {:.2}, edge {:.1} m",
+                            ["out", "in", "sloped", "no face"][kind],
+                            mid.x, mid.y, mid.z, street, out.x, out.y, (b - a).with_z(0.).length()
+                        );
+                    }
+                }
+            }
+            println!(
+                "{name}: curb steps {:.0} m closed by a face turned out, {:.0} m turned in, {:.0} m sloped, {:.0} m with no face (edges {:?})",
+                length[0], length[1], length[2], length[3], counts
+            );
+        }
+    }
+
+    /// The rails the coplanar-seam rule (rails.rs) takes out of each test world.
+    #[test]
+    fn seam_rails() {
+        for name in ["lombard", "calton", "pershing", "runway", "sf-a", "sf-d"] {
+            let Some(mut tris) = load(name) else { continue };
+            let mut report = Report::default(); // as prepare_world readies a world
+            weld(&mut tris, 1.0, &mut report);
+            drop_copies(&mut tris, 1.0);
+            let inches: Vec<[Vec3; 3]> = tris.iter().map(|t| t.map(|v| v * INCH)).collect();
+            let metres = |rails: Vec<Vec<Vec3>>| -> Vec<Vec<Vec3>> { rails.into_iter().map(|r| r.into_iter().map(|p| p / INCH).collect()).collect() };
+            let now = metres(crate::rails::find(&inches).0);
+            let before = metres(crate::rails::find_with(&inches, true).0);
+            let segments: Vec<(Vec3, Vec3)> = now.iter().flat_map(|r| r.windows(2).map(|s| (s[0], s[1]))).collect();
+            let covered = |p: Vec3| {
+                segments.iter().any(|&(a, b)| {
+                    let d = b - a;
+                    let t = ((p - a).dot(d) / d.length_squared().max(1e-9)).clamp(0., 1.);
+                    (a + d * t).distance(p) < 0.05
+                })
+            };
+            // Stretches of the old rails no new rail runs along.
+            let mut lost = 0.;
+            for r in &before {
+                for s in r.windows(2) {
+                    let len = s[0].distance(s[1]);
+                    let steps = (len / 0.25).ceil().max(1.) as usize;
+                    let gone = (0..=steps).filter(|&k| !covered(s[0].lerp(s[1], k as f32 / steps as f32))).count();
+                    if gone * 2 > steps + 1 {
+                        lost += len;
+                        let dir = (s[1] - s[0]).normalize_or_zero();
+                        println!("{name}: lost {len:.2} m from {:.2} {:.2} {:.2} to {:.2} {:.2} {:.2} (heading {:.0} deg)", s[0].x, s[0].y,
+                            s[0].z, s[1].x, s[1].y, s[1].z, dir.y.atan2(dir.x).to_degrees());
+                    }
+                }
+            }
+            println!("{name}: {} rails before, {} after, {lost:.1} m of track lost", before.len(), now.len());
+        }
     }
 
     #[test]

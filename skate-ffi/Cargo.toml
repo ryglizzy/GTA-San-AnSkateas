@@ -10,6 +10,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 skate-host = { path = "../mashup/skate/crates/skate-host" }
+skate-data = { path = "../mashup/skate/crates/skate-data" }
+skate-core = { path = "../mashup/skate/crates/skate-core" } # notes (sk_take_note)
 bevy = { version = "0.19", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -17,7 +19,7 @@ half = "2.7"
 miniz_oxide = "0.9"
 
 [profile.release]
-lto = "thin"
+lto = "thin" # "fat" + codegen-units 1 measured no faster (2026-10-09: 1.15 ms a step either way)
 
 # Standalone: not part of the mashup's workspace.
 [workspace]

@@ -1,0 +1,42 @@
+# Object dropper limits: 31 drops (the 31st must be refused: "full"), then
+# CJ moved ~2 km away: everything is cleared ("far away").
+load 2
+place 2050 -2494 13.6 90
+clock 12 0
+wait 90
+drop 34 6 -6 0 0 0
+drop 34 6 -3.5 0 0 0
+drop 34 6 -1 0 0 0
+drop 34 6 1.5 0 0 0
+drop 34 6 4 0 0 0
+drop 34 6 6.5 0 0 0
+drop 34 8 -6 0 0 0
+drop 34 8 -3.5 0 0 0
+drop 34 8 -1 0 0 0
+drop 34 8 1.5 0 0 0
+drop 34 8 4 0 0 0
+drop 34 8 6.5 0 0 0
+drop 34 10 -6 0 0 0
+drop 34 10 -3.5 0 0 0
+drop 34 10 -1 0 0 0
+drop 34 10 1.5 0 0 0
+drop 34 10 4 0 0 0
+drop 34 10 6.5 0 0 0
+drop 34 12 -6 0 0 0
+drop 34 12 -3.5 0 0 0
+drop 34 12 -1 0 0 0
+drop 34 12 1.5 0 0 0
+drop 34 12 4 0 0 0
+drop 34 12 6.5 0 0 0
+drop 34 14 -6 0 0 0
+drop 34 14 -3.5 0 0 0
+drop 34 14 -1 0 0 0
+drop 34 14 1.5 0 0 0
+drop 34 14 4 0 0 0
+drop 34 14 6.5 0 0 0
+drop 34 16 -6 0 0 0
+wait 30
+screen dropper-full
+place 400 -1500 ground 0
+wait 120
+quit

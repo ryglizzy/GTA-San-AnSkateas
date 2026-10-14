@@ -1,0 +1,51 @@
+# World rebuilds only for car changes he can reach (2026-10-11, CarsChanged /
+# CarSpotInReach). Log: "World N queued (<why>)/ready ... K cars", "Car hit",
+# "Bail at", "Test: state". Pushes (pad A) go toward "ahead" (`roll` goes
+# along the board's length: sideways). A: a car stopped 14 m ahead while he
+# stands (out of reach: waits), then he pushes at it: it must be built in
+# before he gets there (Skate's own collision stops/bails him, no knock). B:
+# he pushes off, a car stops in the other lane (25 m ahead, 12 m to his
+# left): no quick rebuild. C: a car parked ahead (in his world) pulls away and
+# he pushes after it over where it stood: its copy must be gone first (no bail
+# there).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 60
+# ---- A: stopped in his path
+car 400 14 0 0
+idle 90
+pad 20 A
+idle 10
+pad 20 A
+idle 150
+screen a-into
+idle 120
+# ---- B: stopped in the other lane
+respawn 1990 -2494 13.6 90
+idle 90
+pad 20 A
+car 400 25 12 0
+idle 10
+pad 20 A
+idle 150
+screen b-past
+# ---- C: parked ahead, pulls away, he follows
+respawn 1930 -2494 13.6 90
+idle 90
+towcar 400 10 0
+idle 330                     # past the 4 s refresh: the parked car is in his world
+drive 8 4 0
+idle 20
+pad 20 A
+idle 10
+pad 20 A
+idle 10
+pad 20 A
+idle 150
+screen c-after
+idle 60
+quit

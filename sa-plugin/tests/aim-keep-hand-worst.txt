@@ -1,0 +1,58 @@
+# The hand-over limit at its most (SK_KEEP_HAND 50): a one-handed gun kept
+# in the hand across his body up to 50 deg off his way of travel. "Single
+# trace" lines: the gun arm's distance from his spine (clipping) and how far
+# the gun points off its target (can it still shoot). Regular then Goofy,
+# rolling, free aim swept slowly left, then right.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 24 300
+env SK_KEEP_HAND 50
+env SK_ARM_TRACE 1
+# ---------------- regular
+option 6 0
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+pad 40 A
+idle 30
+pad 40 A
+idle 30
+aimhold RB
+idle 30
+aimhold RB rs=-1,0
+idle 240
+aimhold RB
+idle 20
+screen w-regular-left
+aimhold RB rs=1,0
+idle 300
+aimhold none
+idle 30
+unskate
+wait 30
+# ---------------- goofy
+option 6 1
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+pad 40 A
+idle 30
+pad 40 A
+idle 30
+aimhold RB
+idle 30
+aimhold RB rs=1,0
+idle 240
+aimhold RB
+idle 20
+screen w-goofy-right
+aimhold RB rs=-1,0
+idle 300
+aimhold none
+idle 30
+quit

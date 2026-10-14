@@ -99,6 +99,14 @@ impl Host for CameraHost<'_> {
                     self.error = Some("CameraChooseShot has no named shot".into());
                     return;
                 };
+                // SanAnskateas addition (replays): Skate 3's replay graphs name
+                // air shots its collections don't hold (BL_AirReplayTop,
+                // BL_Replay01_air...): the camera keeps the shot it has (the
+                // replay's ground angle). The stock gameplay graph finds all
+                // of its shots, so it never comes here.
+                if !self.database.has(name) && !self.manager.shots.current().name.is_empty() {
+                    return;
+                }
                 if let Err(error) = self.manager.set_shot(name, false, self.subject, self.database) {
                     self.error = Some(error); return;
                 }

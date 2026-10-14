@@ -1,0 +1,69 @@
+# Replay clip effects (step 5, Skate 3's Edit Clip "Effect" list): rides a
+# few seconds, opens the replay, and photographs one moment with every
+# effect (1 80's, 2 Bronze, 3 Copper, 4 CrazyFishEye, 5 Distress, 6
+# Experimental, 7 Grayscale, 8 Negative, 9 Pastel, 10 Sepia, 11 Smog, 12
+# Western), the Edit Clip panel on one, then plays a clip with one. Log:
+# "Replay effects: ..." only if a shader fails.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 60
+pad 20 A
+idle 40
+pad 20 A
+idle 200
+replay open
+replay seek 3
+replay camera 1
+wait 5
+screen e00-none
+replay clipeffect 1
+wait 3
+screen e01-80s
+replay clipeffect 2
+wait 3
+screen e02-bronze
+replay clipeffect 3
+wait 3
+screen e03-copper
+replay clipeffect 4
+wait 3
+screen e04-crazyfisheye
+replay clipeffect 5
+wait 3
+screen e05-distress
+replay clipeffect 6
+wait 3
+screen e06-experimental
+replay clipeffect 7
+wait 3
+screen e07-grayscale
+replay clipeffect 8
+wait 3
+screen e08-negative
+replay clipeffect 9
+wait 3
+screen e09-pastel
+replay clipeffect 10
+wait 3
+screen e10-sepia
+replay clipeffect 11
+wait 3
+screen e11-smog
+replay clipeffect 12
+wait 3
+screen e12-western
+replay menu
+wait 3
+screen e13-edit-clip
+replay menu
+replay clipeffect 5
+replay seek 1
+replay play
+wait 90
+screen e14-distress-playing
+replay close
+quit

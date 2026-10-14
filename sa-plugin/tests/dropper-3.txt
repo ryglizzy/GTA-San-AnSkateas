@@ -1,0 +1,82 @@
+# Object dropper, step 3, round 3: grinding a dropped flat rail with later
+# ollies (log "Sound: grind (metal)"), traffic bumps with a free-rolling car
+# (off: it rolls through the Jersey barrier; on: it stops at it), the
+# staircase's grate steps close up, and an engine restart with objects
+# placed (log: Dropper sends them to the new engine; world rails).
+# Kinds: 18 flat rail (low), 33 staircase, 41 Jersey barrier.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 60
+respawn 1990 -2494 13.6 90   # grind 1: ollie 70 steps after the second push
+idle 30
+drop 18 16 0 0 0 0           # flat rail along his path, 11.5-20.5 m ahead
+idle 30
+pad 25 A
+idle 10
+pad 25 A
+idle 70
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 30
+shoot grind-1 angles=60,240 dist=5 target=0.8
+idle 100
+respawn 1930 -2494 13.6 90   # grind 2: after 85
+idle 30
+drop 18 16 0 0 0 0
+idle 30
+pad 25 A
+idle 10
+pad 25 A
+idle 85
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 30
+shoot grind-2 angles=60,240 dist=5 target=0.8
+idle 100
+respawn 1870 -2494 13.6 90   # grind 3: after 100
+idle 30
+drop 18 16 0 0 0 0
+idle 30
+pad 25 A
+idle 10
+pad 25 A
+idle 100
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 30
+shoot grind-3 angles=60,240 dist=5 target=0.8
+idle 100
+respawn 1800 -2494 13.6 90   # bumps off: a free car rolls through the barrier
+idle 30
+drop 41 10 0 0 0 0
+idle 60
+car 400 16 0 -9
+idle 90
+shoot bumps-off angles=60,240 dist=8 target=1
+idle 60
+respawn 1730 -2494 13.6 90   # bumps on: the same car stops at the barrier
+idle 30
+option 3 1
+drop 41 10 0 0 0 0
+idle 60
+car 400 16 0 -9
+idle 90
+shoot bumps-on angles=60,240 dist=8 target=1
+idle 60
+option 3 0
+unskate
+wait 30
+place 1660 -2494 ground 90
+wait 30
+drop 33 3 0 0 0 0            # staircase right in front of him
+wait 30
+shoot grates-near angles=120,180,240 dist=4 height=1.2 target=0.6
+restart                       # Ctrl + J with objects placed
+skate
+idle 90
+screen dropper-after-restart
+quit

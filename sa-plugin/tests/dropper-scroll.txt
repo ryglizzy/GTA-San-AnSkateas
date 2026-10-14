@@ -1,0 +1,201 @@
+# Object dropper fixes, 2026-10-08:
+# 1. Scrolling every object in the menu (all 43 models made): the game used
+#    to crash once GTA's atomic model store overflowed (log: "GTA's atomic
+#    model store holds ...", 43 "made ..." lines, no crash).
+# 2. Placing on Lombard's hill: the preview follows the slope on the
+#    5-degree grid and is crammed onto the ground (log "turn ..., tilt ...").
+# 3. Grinding the fancy rail (kind 13) off its end: no dead stop (log: the
+#    state after the grind isn't stuck in GrindFiftyFifty at 0 m/s).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 40
+dropkey LB X
+wait 30
+dropkey DOWN                 # Ramps: 13
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey RIGHT                # Rails: 17
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey RIGHT                # Ledges: 9
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey RIGHT                # Obstacles: 4
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 4
+dropkey DOWN
+wait 30
+screen scrolled-all
+dropkey B
+idle 60
+# 2. A San Fierro hill (about 20 degrees, the street the user skated down).
+unskate
+place -2195 926 86 90
+wait 120
+skate
+idle 40
+dropkey LB X
+wait 30
+dropkey RIGHT                # Rails, Ledges, Obstacles, back to Ramps (rows
+wait 4                       # kept from scrolling: Plywood)
+dropkey RIGHT
+wait 4
+dropkey RIGHT
+wait 4
+dropkey RIGHT
+wait 10
+dropkey UP                   # Picnic table ramp
+wait 4
+dropkey UP                   # Cracked ground jump
+wait 4
+dropkey UP                   # Loading ramp
+wait 4
+dropkey UP                   # Industrial ramp
+wait 4
+dropkey UP                   # Medium wedge
+wait 4
+dropkey UP                   # Large wedge
+wait 4
+dropkey UP                   # Medium kicker
+wait 10
+screen hill-kicker
+dropkey A
+wait 10
+dropkey BACK                 # tilt
+dropkey RB
+dropkey RB
+dropkey RB
+wait 10
+screen hill-tilted
+dropkey A
+wait 10
+dropkey B
+idle 30
+shoot hill-placed angles=60,240 dist=8 target=0.5
+# 3. Fancy rail grinds on the runway, four ollie timings.
+unskate
+place 2050 -2494 13.6 90
+wait 60
+skate
+idle 40
+respawn 1990 -2494 13.6 90
+idle 30
+drop 13 17 0 0 0 0
+idle 30
+pad 25 A
+idle 10
+pad 25 A
+idle 70
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 150
+respawn 1930 -2494 13.6 90
+idle 30
+drop 13 17 0 0 0 0
+idle 30
+pad 25 A
+idle 10
+pad 25 A
+idle 80
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 150
+respawn 1870 -2494 13.6 90
+idle 30
+drop 13 17 0 0 0 0
+idle 30
+pad 25 A
+idle 10
+pad 25 A
+idle 90
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 150
+respawn 1810 -2494 13.6 90
+idle 30
+drop 13 17 0 0 0 0
+idle 30
+pad 25 A
+idle 10
+pad 25 A
+idle 100
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 150
+quit

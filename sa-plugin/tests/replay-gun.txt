@@ -1,0 +1,52 @@
+﻿# The gun in replays (user 2026-10-12: paused in a replay the SPAS-12 showed
+# one-handed, then right again once the replay closed). The replay draws the
+# gun he held at each tick, in the hand(s) it was in, with the shoulder cut
+# and its flash. Photos come in pairs: live, then the replay paused on the
+# same moment with the game camera (the same view).
+# SPAS aimed at a ped on his LEFT (gun in the left hand), SPAS carried, then
+# a weapon change (Desert Eagle) and the replay seeked back to the SPAS.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 24 300
+weapon 27 300
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 120
+ped 7 -3 11                  # on his left, ~40 deg off his chest's front
+wait 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 90
+shoot spas-left-live angles=60,120,240,300 dist=1.8 height=0.3 target=1.2
+aimhold none
+replay open
+wait 20
+shoot spas-left-replay angles=60,120,240,300 dist=1.8 height=0.3 target=1.2
+replay close
+wait 10
+idle 120
+shoot spas-carry-live angles=60,120,240,300 dist=1.8 height=0.3 target=1.2
+replay open
+wait 20
+shoot spas-carry-replay angles=60,120,240,300 dist=1.8 height=0.3 target=1.2
+replay close
+wait 10
+weapon 24 300
+idle 120
+shoot deagle-live angles=60,120,240,300 dist=1.8 height=0.3 target=1.2
+replay open
+wait 20
+shoot deagle-replay angles=60,120,240,300 dist=1.8 height=0.3 target=1.2
+replay seek -2.5
+wait 20
+shoot spas-carry-replay-after-change angles=60,120,240,300 dist=1.8 height=0.3 target=1.2
+replay seek -4.6
+wait 20
+shoot spas-left-replay-after-change angles=60,120,240,300 dist=1.8 height=0.3 target=1.2
+replay close
+wait 10
+quit

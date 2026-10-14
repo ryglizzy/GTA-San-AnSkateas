@@ -1,0 +1,183 @@
+﻿# Every gun hold in every case (user 2026-10-11: test both stances, standing
+# and riding, targets left and right, turning while locked on). For each gun:
+# A standing, target on his right; B standing, target on his left (the test
+# lock SK_LOCK_SIDE: the camera-relative stick picked the right one both
+# times); C rolling belly-right of travel, locked on, turning left then right; D the same rolling belly-left (fakie). SK_ARM_TRACE logs
+# "Arm motion" (elbow swing per frame, front hand off the gun) and every
+# "Elbow jump" over 20 deg in a frame. The pump shotgun also fires while
+# rolling (it must pump every shot, hand on the pump).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 900
+weapon 31 900
+weapon 25 300
+weapon 27 300
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+ped 7 14 -3                  # ahead (his right standing / belly-right)
+ped 7 -14 3                  # behind (far round on his left)
+ped 7 -3 11                  # on his left, ~40 deg off his chest's front
+wait 30
+env SK_ARM_TRACE 1
+env SK_LOCK_SIDE -1
+# ---------------- pistol
+weapon 22 900
+idle 20
+aimhold RB
+idle 60
+shoot m-pistol-A-right angles=45,135,225,315 dist=2.2 height=0.4 target=1.2
+aimhold none
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 60
+shoot m-pistol-B-left angles=45,135,225,315 dist=2.2 height=0.4 target=1.2
+aimhold none
+env SK_LOCK_SIDE -1
+idle 30
+roll 3
+idle 30
+aimhold RB
+idle 30
+pad 40 ls=0.6,0
+shoot m-pistol-C-turnR angles=90,270 dist=2.4 height=0.4 target=1.2
+pad 40 ls=-0.6,0
+shoot m-pistol-C-turnL angles=90,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+roll -3
+idle 30
+aimhold RB
+idle 30
+pad 40 ls=0.6,0
+shoot m-pistol-D-turnR angles=90,270 dist=2.4 height=0.4 target=1.2
+pad 40 ls=-0.6,0
+shoot m-pistol-D-turnL angles=90,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+# ---------------- AR
+weapon 31 900
+idle 20
+aimhold RB
+idle 60
+shoot m-ar-A-right angles=45,135,225,315 dist=2.2 height=0.4 target=1.2
+aimhold none
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 60
+shoot m-ar-B-left angles=45,135,225,315 dist=2.2 height=0.4 target=1.2
+aimhold none
+env SK_LOCK_SIDE -1
+idle 30
+roll 3
+idle 30
+aimhold RB
+idle 30
+pad 40 ls=0.6,0
+shoot m-ar-C-turnR angles=90,270 dist=2.4 height=0.4 target=1.2
+pad 40 ls=-0.6,0
+shoot m-ar-C-turnL angles=90,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+roll -3
+idle 30
+aimhold RB
+idle 30
+pad 40 ls=0.6,0
+shoot m-ar-D-turnR angles=90,270 dist=2.4 height=0.4 target=1.2
+pad 40 ls=-0.6,0
+shoot m-ar-D-turnL angles=90,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+# ---------------- SPAS-12
+weapon 27 300
+idle 20
+aimhold RB
+idle 60
+shoot m-spas-A-right angles=45,135,225,315 dist=2.2 height=0.4 target=1.2
+aimhold none
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 60
+shoot m-spas-B-left angles=45,135,225,315 dist=2.2 height=0.4 target=1.2
+aimhold none
+env SK_LOCK_SIDE -1
+idle 30
+roll 3
+idle 30
+aimhold RB
+idle 30
+pad 40 ls=0.6,0
+shoot m-spas-C-turnR angles=90,270 dist=2.4 height=0.4 target=1.2
+pad 40 ls=-0.6,0
+shoot m-spas-C-turnL angles=90,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+roll -3
+idle 30
+aimhold RB
+idle 30
+pad 40 ls=0.6,0
+shoot m-spas-D-turnR angles=90,270 dist=2.4 height=0.4 target=1.2
+pad 40 ls=-0.6,0
+shoot m-spas-D-turnL angles=90,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+# ---------------- pump shotgun (last: it fires and kills the target)
+weapon 25 300
+idle 20
+aimhold RB
+idle 60
+shoot m-shotgun-A-right angles=45,135,225,315 dist=2.2 height=0.4 target=1.2
+aimhold none
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 60
+shoot m-shotgun-B-left angles=45,135,225,315 dist=2.2 height=0.4 target=1.2
+aimhold none
+env SK_LOCK_SIDE -1
+idle 30
+roll 3
+idle 30
+aimhold RB
+idle 30
+pad 40 ls=0.6,0
+shoot m-shotgun-C-turnR angles=90,270 dist=2.4 height=0.4 target=1.2
+pad 40 ls=-0.6,0
+aimhold RB LB                # fires every time the gun is ready: it must pump each shot
+pad 90 ls=0.4,0
+shoot m-shotgun-C-firing angles=90,270 dist=2.4 height=0.4 target=1.2
+pad 90 ls=-0.4,0
+aimhold none
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+roll -3
+idle 30
+aimhold RB LB
+pad 60 ls=0.6,0
+shoot m-shotgun-D-firing angles=90,270 dist=2.4 height=0.4 target=1.2
+pad 60 ls=-0.6,0
+aimhold none
+idle 20
+quit

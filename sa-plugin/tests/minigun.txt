@@ -1,0 +1,42 @@
+# Minigun on the board (user 2026-10-11: "make the minigun work two handed
+# ... blend his in game animation with it to the skaters legs"): GTA's own
+# two-handed hold (its fire animation, held) on the riding body; aiming, the
+# chest turns and the arms + gun turn onto the target (MinigunAim). Carry,
+# targets right and left, firing.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 38 2000
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 150
+env SK_ARM_TRACE 1
+ped 7 14 -3
+ped 7 -3 11
+weapon 38 2000
+idle 80
+shoot n-carry angles=0,90,240,300 dist=2.2 height=0.4 target=1.1
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 80
+shoot n-right angles=0,60,120,240,300 dist=2.4 height=0.4 target=1.1
+aimhold RB LB
+idle 6
+screen n-fire-right
+idle 30
+aimhold none
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+shoot n-left angles=0,60,120,240,300 dist=2.4 height=0.4 target=1.1
+aimhold RB LB
+idle 6
+screen n-fire-left
+idle 30
+aimhold none
+idle 60
+quit

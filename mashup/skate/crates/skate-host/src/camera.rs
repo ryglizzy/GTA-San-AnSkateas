@@ -13,6 +13,9 @@ mod graph_conditions;
 mod graph;
 mod runtime;
 mod publication;
+mod replay; // SanAnskateas addition
+pub(crate) use replay::ReplayRecording;
+pub use replay::ReplayCamera;
 pub(crate) use publication::{
     snapshot as publish_camera_subject, CameraPublicationInputs, CameraStateOutput,
     CameraAnimationOutput, CameraAirOutput, CameraOffboardOutput, CameraGrindOutput,

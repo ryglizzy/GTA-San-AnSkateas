@@ -1,0 +1,105 @@
+# Akimbo with the target behind him (user 2026-10-12: Tec-9 dual wield,
+# "aiming, releasing aim and doing a FS/BS revert, THEN aiming after the
+# revert finishes. CJs arms typically go through his body, arms / body
+# posture don't turn"). A revert turns him 180 degrees on the board, so a
+# target that was in front of his chest is behind it: here peds stand all
+# round him and SK_LOCK_SIDE +-2 locks the one furthest round each side
+# (behind-left, behind-right). Every dual-wield gun: Tec-9, UZI, pistol,
+# sawn-off. "Akimbo trace" lines (SK_ARM_TRACE): the chest's turn, where each
+# gun points, how near each arm comes to his spine; photos from round him.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skill 69 1000
+skill 73 1000
+skill 75 1000
+weapon 22 900
+weapon 26 300
+weapon 28 900
+weapon 32 900
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 150
+ped 7 9 0
+ped 7 6 6
+ped 7 0 9
+ped 7 -6 6
+ped 7 -9 0
+ped 7 -6 -6
+ped 7 0 -9
+ped 7 6 -6
+wait 30
+env SK_ARM_TRACE 1
+# ---------------- Tec-9s
+weapon 32 900
+idle 60
+env SK_LOCK_SIDE 1           # the nearest round his left (typical)
+aimhold RB
+idle 90
+shoot tec9-left angles=0,90,180,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 60
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 90
+shoot tec9-right angles=0,90,180,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 60
+env SK_LOCK_SIDE 2
+aimhold RB
+idle 90
+shoot tec9-behind-left angles=0,90,180,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 60
+env SK_LOCK_SIDE -2
+aimhold RB
+idle 90
+shoot tec9-behind-right angles=0,90,180,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 60
+# ---------------- UZIs
+weapon 28 900
+idle 60
+env SK_LOCK_SIDE 2
+aimhold RB
+idle 90
+shoot uzi-behind-left angles=0,90,180,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 60
+env SK_LOCK_SIDE -2
+aimhold RB
+idle 90
+aimhold none
+idle 60
+# ---------------- pistols
+weapon 22 900
+idle 60
+env SK_LOCK_SIDE 2
+aimhold RB
+idle 90
+shoot pistol-behind-left angles=0,90,180,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 60
+env SK_LOCK_SIDE -2
+aimhold RB
+idle 90
+aimhold none
+idle 60
+# ---------------- sawn-offs
+weapon 26 300
+idle 60
+env SK_LOCK_SIDE 2
+aimhold RB
+idle 90
+aimhold none
+idle 60
+env SK_LOCK_SIDE -2
+aimhold RB
+idle 90
+shoot sawn-behind-right angles=0,90,180,270 dist=2.4 height=0.4 target=1.2
+aimhold none
+idle 30
+quit

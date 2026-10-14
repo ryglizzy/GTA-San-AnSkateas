@@ -17,6 +17,7 @@
 #include <mfreadwrite.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
@@ -24,7 +25,9 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -33,12 +36,16 @@ std::wstring g_skate, g_out, g_vgm, g_temp;
 bool g_music = true;
 bool g_candidates = false;
 
+// One whole line at a time (songs are made on several threads).
 void Say(const char* fmt, ...) {
+    static std::mutex lock;
+    char line[1024];
     va_list a;
     va_start(a, fmt);
-    vprintf(fmt, a);
+    vsnprintf(line, sizeof line, fmt, a);
     va_end(a);
-    putchar('\n');
+    std::lock_guard<std::mutex> hold(lock);
+    printf("%s\n", line);
     fflush(stdout);
 }
 
@@ -815,33 +822,50 @@ bool MakeSongs(const std::wstring& dir) {
         Say("WARNING: Windows Media Foundation is missing (Windows N? install the Media Feature Pack); SK8-FM stays off");
         return false;
     }
-    int made = 0;
-    for (size_t k = 0; k < songs.size(); k++) {
-        wchar_t name[32];
-        swprintf(name, 32, L"%02zu.m4a", k + 1);
-        std::wstring out = dir + L"\\" + name;
-        if (Exists(out)) {
+    // Several songs at once: Windows' AAC encoder (~4 s a song) runs on one
+    // core, so one song after another took ~2.5 min on a 16-thread PC. Each
+    // worker takes the next song and has its own temp files; up to 8 at a
+    // time (each holds a ~50 MB WAV in memory).
+    std::atomic<int> made{0}, done{0};
+    std::atomic<size_t> next{0};
+    auto worker = [&](int id) {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        std::wstring list = g_temp + L"\\song" + std::to_wstring(id) + L".txtp", wav = g_temp + L"\\song" + std::to_wstring(id) + L".wav";
+        for (size_t k; (k = next++) < songs.size();) {
+            wchar_t name[32];
+            swprintf(name, 32, L"%02zu.m4a", k + 1);
+            std::wstring out = dir + L"\\" + name;
+            if (Exists(out)) {
+                made++;
+                done++;
+                continue;
+            }
+            std::string txtp;
+            for (int s = 0; s < songs[k].second; s++) txtp += Narrow(mpf) + "#" + std::to_string(songs[k].first + s + 1) + "\n";
+            Wav w;
+            WriteFile(list, txtp.data(), txtp.size());
+            if (!Decode(list, 0, wav) || !LoadWav(wav, w) || !EncodeAac(w, out)) {
+                done++;
+                Say("  song %zu: could not convert", k + 1);
+                DeleteFileW(out.c_str());
+                continue;
+            }
+            DeleteFileW(wav.c_str());
             made++;
-            continue;
+            int seconds = static_cast<int>(w.samples.size() / w.channels / w.rate);
+            Say("SK8-FM: %d of %zu songs (song %zu, %d:%02d)", ++done, songs.size(), k + 1, seconds / 60, seconds % 60);
         }
-        std::string txtp;
-        for (int s = 0; s < songs[k].second; s++) txtp += Narrow(mpf) + "#" + std::to_string(songs[k].first + s + 1) + "\n";
-        std::wstring list = g_temp + L"\\song.txtp", wav = g_temp + L"\\song.wav";
-        Wav w;
-        WriteFile(list, txtp.data(), txtp.size());
-        if (!Decode(list, 0, wav) || !LoadWav(wav, w) || !EncodeAac(w, out)) {
-            Say("  song %zu: could not convert", k + 1);
-            DeleteFileW(out.c_str());
-            continue;
-        }
-        DeleteFileW(wav.c_str());
-        made++;
-        Say("SK8-FM: song %zu of %zu (%d:%02d)", k + 1, songs.size(), static_cast<int>(w.samples.size() / w.channels / w.rate) / 60,
-            static_cast<int>(w.samples.size() / w.channels / w.rate) % 60);
-    }
+        DeleteFileW(list.c_str());
+        CoUninitialize();
+    };
+    unsigned cores = std::max(1u, std::thread::hardware_concurrency());
+    int count = static_cast<int>(std::min<size_t>(std::min(cores > 2 ? cores - 1 : 1u, 8u), songs.size()));
+    std::vector<std::thread> workers;
+    for (int i = 0; i < count; i++) workers.emplace_back(worker, i);
+    for (std::thread& t : workers) t.join();
     MFShutdown();
-    Say("SK8-FM: %d songs ready", made);
-    return made > 0;
+    Say("SK8-FM: %d songs ready", made.load());
+    return made.load() > 0;
 }
 
 } // namespace

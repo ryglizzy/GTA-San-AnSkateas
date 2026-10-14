@@ -1,0 +1,44 @@
+# GTA's own circle crosshair while free-aiming on the board (no one about):
+# the pistol (smallest, with its dot), the M4 at rest, the M4 grown by
+# sustained fire. Then aiming and firing while riding (pushed up to speed,
+# rolling toward a ped): photos of the arm and the lock-on while moving.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 300                # pistol
+skate
+idle 30
+aimhold RB
+wait 25
+screen xh-pistol
+aimhold none
+wait 20
+weapon 31 500                # M4
+aimhold RB
+wait 25
+screen xh-m4-rest
+aimhold RB LB
+wait 45
+screen xh-m4-firing
+aimhold none
+wait 30
+respawn 1990 -2494 13.6 90   # riding
+idle 20
+ped 7 35 0
+pad 20 A
+idle 30
+pad 20 A
+idle 20
+aimhold RB
+idle 40
+screen xh-ride-aim
+shoot xh-ride-arm angles=60,300 dist=2.4 height=0.5 target=1.3
+aimhold RB LB
+idle 60
+screen xh-ride-fire
+aimhold none
+idle 40
+pedlog
+quit

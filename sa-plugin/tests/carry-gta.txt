@@ -1,0 +1,48 @@
+# Long-gun carry = GTA's own armed hold (user 2026-10-11: the pump
+# shotgun's hand went through his side; "wrap around the front of the body,
+# as he does when walking with it in-game"). Every photo after CJ has
+# settled (2+ s after a respawn): standing, after aiming at a target on
+# his left (gun stays on the right shoulder) and on his right (left
+# shoulder: mirrored), rolling belly-right and fakie. Pump shotgun, then M4.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 31 900
+weapon 25 300
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 150
+ped 7 14 -3
+ped 7 -3 11
+wait 30
+env SK_ARM_TRACE 1
+shoot k-shotgun-stand angles=0,90,180,225,270 dist=1.8 height=0.5 target=1.1
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 80
+aimhold none
+idle 90
+shoot k-shotgun-leftsh angles=0,90,180,225,270 dist=1.8 height=0.5 target=1.1
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+aimhold none
+idle 90
+shoot k-shotgun-rightsh angles=0,90,180,225,270 dist=1.8 height=0.5 target=1.1
+roll 3
+idle 90
+shoot k-shotgun-rollC angles=90,180,270 dist=2.0 height=0.5 target=1.1
+respawn 1990 -2494 13.6 90
+idle 150
+roll -3
+idle 90
+shoot k-shotgun-rollD angles=90,180,270 dist=2.0 height=0.5 target=1.1
+respawn 1990 -2494 13.6 90
+idle 150
+weapon 31 900
+idle 60
+shoot k-m4-stand angles=0,90,180,270 dist=1.8 height=0.5 target=1.1
+quit

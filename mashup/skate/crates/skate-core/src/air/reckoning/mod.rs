@@ -14,7 +14,44 @@ pub use data::{AirState, Input, Settings};
 pub use math::limit_angle as clamp_vector_within_max_angle;
 use math::{angle, length, limit_angle, normalize, normalize_safe, rotate_heading, wrap};
 
+/// SanAnskateas addition: `update_native`, keeping the last good state when
+/// a step comes out non-finite (the in-air NaN of 2026-10-09 in a bar), with
+/// a note naming the inputs that weren't usable.
 pub fn update(
+    orientation: &mut GroundOrientation,
+    frames: &mut ReckoningFrames,
+    body_spin: &mut BodySpinState,
+    state: &mut AirState,
+    settings: &Settings,
+    input: &Input,
+) {
+    let before = (orientation.clone(), frames.clone(), body_spin.clone(), state.clone());
+    update_native(orientation, frames, body_spin, state, settings, input);
+    let ok = [orientation.up, orientation.target, orientation.ground_normal, orientation.up_velocity]
+        .iter()
+        .all(|v| crate::riding::ground_orientation::finite(*v))
+        && frames.finite()
+        && state.spin_angle.is_finite()
+        && state.spin_speed.is_finite();
+    if !ok {
+        (*orientation, *frames, *body_spin, *state) = before;
+        crate::riding::ground_orientation::note_guard(|| {
+            let finite4 = |v: [f32; 4]| v.iter().all(|x| x.is_finite());
+            let zero = |v: [f32; 4]| v[0] * v[0] + v[1] * v[1] + v[2] * v[2] < 1e-12;
+            format!(
+                "reckoning kept (air): landing normal {:?}{}, com to deck {:?}{}, spin {} / target {}",
+                input.landing_normal,
+                if !finite4(input.landing_normal) { " NOT FINITE" } else if zero(input.landing_normal) { " ZERO" } else { "" },
+                input.com_to_deck,
+                if !finite4(input.com_to_deck) { " NOT FINITE" } else { "" },
+                input.physical_body_spin,
+                input.target_spin
+            )
+        });
+    }
+}
+
+fn update_native(
     orientation: &mut GroundOrientation,
     frames: &mut ReckoningFrames,
     body_spin: &mut BodySpinState,

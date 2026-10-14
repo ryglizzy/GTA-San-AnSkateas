@@ -127,6 +127,9 @@ impl ControllerInput {
         self.active = next;
         self.history.publish(&self.cache[self.active]);
         self.publications += 1;
+        // SanAnskateas addition: whether the push button (A 0x1000, X 0x4000) is held.
+        let held = self.raw.iter().zip(&self.packet_numbers).any(|(r, n)| n.is_some() && r.buttons & 0x5000 != 0);
+        super::PUSH_HELD.store(held, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// TU3 82699230 drains first, then updates each Pad once. The game owns

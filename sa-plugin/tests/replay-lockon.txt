@@ -1,0 +1,29 @@
+# GTA's lock-on marker in replays (user 2026-10-13: it showed in the
+# replay, spinning fast). Locks onto a ped (live photo shows the marker),
+# opens the replay while still aiming: no marker; closing and aiming again
+# brings it back.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 31 500
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 60
+ped 7 -9 3
+wait 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 60
+screen live-locked
+replay open
+wait 30
+screen replay-no-marker
+replay close
+wait 5
+idle 30
+screen live-locked-again
+aimhold none
+quit

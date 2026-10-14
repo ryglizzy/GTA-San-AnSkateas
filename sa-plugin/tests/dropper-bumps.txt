@@ -1,0 +1,35 @@
+# Object dropper traffic bumps: a free-rolling car (one push of 9 m/s, then
+# it brakes by itself) set off 16 m ahead of the skater towards a Jersey
+# barrier 10 m ahead. Off: it rolls through. On: it stops at the barrier
+# (its logged x stays west of the barrier's). Screens look forward through
+# Skate's camera, so barrier and car are in view.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 60
+respawn 1990 -2494 13.6 90   # off
+idle 30
+drop 41 10 0 0 0 0
+idle 60
+car 400 16 0 -9
+idle 30
+screen bumps-off-1
+idle 40
+screen bumps-off-2
+idle 60
+respawn 1900 -2494 13.6 90   # on
+idle 30
+option 3 1
+drop 41 10 0 0 0 0
+idle 60
+car 400 16 0 -9
+idle 30
+screen bumps-on-1
+idle 40
+screen bumps-on-2
+idle 30
+option 3 0
+quit

@@ -1,0 +1,53 @@
+# Aiming on the board (RB aim, LB fire). Log: "Aim: on ... (locked on)",
+# "Aim: shot hit N of M pellets", "Test: ped ... health" (the locked peds
+# should be hurt or dead). Photos: GTA's own circle crosshair (free aim, no
+# one about) at rest and grown from M4 fire; the M4 locked on (GTA's
+# marker); CJ's arm and gun.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 31 500                # M4
+skate
+idle 30
+aimhold RB                   # nobody about: free aim
+wait 25
+screen crosshair-rest
+aimhold RB LB
+wait 45
+screen crosshair-firing
+aimhold none
+wait 40
+ped 7 12 0                   # M4 lock-on
+wait 30
+aimhold RB
+wait 20
+screen m4-locked
+aimhold RB LB
+wait 60
+aimhold none
+pedlog
+wait 30
+weapon 22 300                # pistol
+ped 7 10 -3
+wait 30
+aimhold RB
+wait 15
+shoot aim-arm angles=60,300 dist=2.2 height=0.5 target=1.3
+aimhold RB LB
+wait 90
+aimhold none
+pedlog
+wait 30
+weapon 26 60                 # sawn-off
+ped 7 8 3
+wait 30
+aimhold RB
+wait 10
+aimhold RB LB
+wait 60
+aimhold none
+pedlog
+wait 20
+quit

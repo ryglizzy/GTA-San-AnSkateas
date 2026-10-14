@@ -1,0 +1,97 @@
+# Rockets and thrown weapons on the board (user 2026-10-11). Rockets: GTA
+# sends a player's rocket its camera's way, so the new rocket is turned to
+# the aim ("Aim: rocket sent along"). Throws: LB winds up (GTA's start-throw),
+# let go: GTA's throw; it leaves the hand at GTA's release moment for the
+# aim point ("Test: the throw ... m from the aim point"). Both sides of him,
+# fresh peds per section. NOT RUN YET (user busy 2026-10-11).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 35 20
+weapon 16 20
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 150
+env SK_ARM_TRACE 1
+# ---------------- rocket launcher, right then left
+ped 7 20 -6
+ped 7 -6 18
+weapon 35 20
+idle 60
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 80
+aimhold RB LB
+idle 2
+aimhold RB
+idle 6
+screen r1-rocket-right
+idle 60
+aimhold none
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+aimhold RB LB
+idle 2
+aimhold RB
+idle 6
+screen r2-rocket-left
+idle 60
+aimhold none
+idle 90
+# ---------------- grenades: tap, then held wind-up
+ped 7 12 -4
+ped 7 -4 12
+weapon 16 20
+idle 60
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 60
+aimhold RB LB
+idle 2
+aimhold RB
+idle 12
+shoot g1-throw angles=0,90 dist=2.0 height=0.4 target=1.2
+idle 200
+aimhold none
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 60
+aimhold RB LB
+idle 30
+shoot g2-wound-up angles=0,270 dist=2.0 height=0.4 target=1.2
+aimhold RB
+idle 200
+aimhold none
+idle 60
+# ---------------- molotov, satchel + detonator
+weapon 18 10
+idle 60
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 60
+aimhold RB LB
+idle 2
+aimhold RB
+idle 200
+aimhold none
+idle 60
+weapon 39 1
+idle 60
+env SK_LOCK_SIDE 0
+aimhold RB
+idle 60
+aimhold RB LB
+idle 2
+aimhold RB
+idle 120
+aimhold RB LB
+idle 4
+aimhold none
+idle 120
+quit

@@ -29,9 +29,14 @@ pub(crate) struct GroundState {
     pub heading_previous: f32,
     pub pumping_settings: GroundPumping,
     output_settings: GroundOutputSettings,
+    max_pushable_speed: f32,
     auto_push_enabled: [bool; 5],
     pub entered: bool,
     pub(super) entry_settings: super::entry::EntrySettings,
+    /// SanAnskateas addition: a kick (its foot contact) is under way, and it
+    /// started from nearly standing still (half target speed: update.rs).
+    pub kick_active: bool,
+    pub kick_soft: bool,
 }
 impl GroundState {
     pub fn load(data: &Collections, _mode: &str, human_player: bool) -> Result<Self, String> {
@@ -62,11 +67,14 @@ impl GroundState {
                 ],
                 mode_speed_threshold_0: push("Hash_501D5581043D7D3C")?,
             },
+            max_pushable_speed: push("MaxPushableSpeed")?,
             entry_settings: super::entry::EntrySettings::load(data)?,
             auto_push_enabled: crate::difficulty::NATIVE_MODES.map(|mode|
                 data.boolean("physics_mode", mode, "AutoPushEnabled"))
                 .into_iter().collect::<Result<Vec<_>, _>>()?.try_into().unwrap(),
             entered: false,
+            kick_active: false,
+            kick_soft: false,
         })
     }
     pub fn output(
@@ -90,6 +98,11 @@ impl GroundState {
             },
             self.output_settings,
         )
+    }
+    /// SanAnskateas addition: the camera's pushable-speed test follows a
+    /// scaled push top speed (bridge `set_push_speed`).
+    pub fn set_push_speed(&mut self, scale: f32) {
+        self.output_settings.pushable_speed_terms_4_8[1] = self.max_pushable_speed * scale;
     }
     pub fn controllers(&mut self) -> GroundControllers<'_> {
         GroundControllers {

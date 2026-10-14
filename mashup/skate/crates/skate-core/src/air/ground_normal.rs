@@ -31,6 +31,18 @@ impl GroundNormalFilter {
         self.filter(input)
     }
 
+    /// SanAnskateas addition: a history holding NaN or infinity starts again
+    /// from `seed`, keeping its control words (Reset82D8C3A8 keeps histories,
+    /// so after an engine NaN the respawn's reset kept the NaN too).
+    pub fn reseed_if_not_finite(&mut self, seed: [f32; 4]) -> bool {
+        if self.words[4..].iter().all(|w| f32::from_bits(*w).is_finite()) {
+            return false;
+        }
+        let control: [f32; 4] = std::array::from_fn(|i| f32::from_bits(self.words[i]));
+        *self = Self::initialized(control, seed);
+        true
+    }
+
     pub fn from_words(words: [u32; 24]) -> Self {
         Self { words }
     }

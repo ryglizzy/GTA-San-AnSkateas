@@ -10,6 +10,7 @@ pub mod camera;
 pub mod graph;
 pub mod input;
 pub mod math;
+pub mod notes; // SanAnskateas addition
 pub mod physics;
 pub mod player;
 pub mod point_graph;

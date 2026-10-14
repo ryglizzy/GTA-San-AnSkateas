@@ -1,0 +1,51 @@
+﻿# Riding past a locked-on ped (not firing: shots killed it before he passed) (UpdateAim: MostReach, the 1.5 s
+# let-go; AimBody: no whip round behind him). He rolls past a ped standing
+# 2.5 m to the side: the pistol should follow it round on its hand's side
+# and change hands as it crosses behind him, firing all the way; the
+# shotgun should stop at its reach (120 deg), hold fire, change shoulders,
+# and let go after 1.5 s past it. "Aim trace" lines give the hand and the
+# degrees round; photos of the shotgun held at the limit. Not a trick test.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 500                # pistol
+skate
+idle 30
+respawn 2000 -2494 13.6 90
+idle 30
+ped 7 30 -2.5                # 30 m ahead, 2.5 m to his right
+wait 20
+pad 20 A
+idle 40
+pad 20 A
+idle 40
+pad 20 A
+idle 10
+env SK_AIM_TRACE 1
+aimhold RB
+idle 300
+aimhold none
+env SK_AIM_TRACE 0
+idle 20
+weapon 25 200                # shotgun
+respawn 2000 -2494 13.6 90
+idle 30
+ped 7 30 -2.5
+wait 20
+pad 20 A
+idle 40
+pad 20 A
+idle 40
+pad 20 A
+idle 10
+env SK_AIM_TRACE 1
+aimhold RB
+idle 90
+shoot pass-shotgun-limit angles=60,240,300 dist=2.4 height=0.4 target=1.3
+idle 150
+aimhold none
+env SK_AIM_TRACE 0
+idle 10
+quit

@@ -19,6 +19,57 @@ pub struct Session {
     input: ControllerInput,
     camera: CameraRuntime,
     markers: crate::session_marker::Runtime,
+    /// SanAnskateas addition: skitching (see `Tow`).
+    tow: Option<Tow>,
+    tow_steer: f32,
+    /// SanAnskateas addition: the last `REPLAY_SECONDS` of camera subject
+    /// publications, for replays (see `replay_cameras`).
+    replay: crate::camera::ReplayRecording,
+    root: std::path::PathBuf,
+}
+/// SanAnskateas addition: how far back a replay goes (user 2026-10-12: 30 s,
+/// Skate 3's own footage limit).
+pub const REPLAY_SECONDS: f32 = 30.0;
+/// SanAnskateas addition: a replay tick's camera (Skate space).
+pub use crate::camera::ReplayCamera;
+/// SanAnskateas addition: the host holds the skater onto a moving vehicle
+/// (skitching). Each step the board's horizontal velocity is pulled toward
+/// `velocity` plus `gain` x the deck's distance from `target` (Skate
+/// space), by at most `max_accel` m/s^2 (the grip), and the same change goes
+/// to every skater body (his balance carries on as on a moving floor). The
+/// board is steered along `heading` through the stick (`tow_steer`).
+/// SanAnskateas addition: stick x per radian of board-to-vehicle heading
+/// error while skitching (offline tow.c: negative steers toward it; env
+/// `SK_TOW_STEER` overrides).
+fn tow_steer_gain() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("SK_TOW_STEER").ok().and_then(|s| s.parse().ok()).unwrap_or(-2.0))
+}
+fn tow_env(name: &str, default: f32) -> f32 {
+    std::env::var(name).ok().and_then(|s| s.parse().ok()).filter(|v: &f32| v.is_finite()).unwrap_or(default)
+}
+/// SanAnskateas addition: the tow's own turn, rad/s of spin per radian of
+/// heading error (env `SK_TOW_YAW`), changed by at most `tow_yaw_accel`
+/// rad/s^2 (`SK_TOW_YAW_ACCEL`), up to `tow_yaw_max` rad/s (`SK_TOW_YAW_MAX`).
+fn tow_yaw_gain() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| tow_env("SK_TOW_YAW", 8.0))
+}
+fn tow_yaw_accel() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| tow_env("SK_TOW_YAW_ACCEL", 40.0))
+}
+fn tow_yaw_max() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| tow_env("SK_TOW_YAW_MAX", 6.0))
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Tow {
+    pub target: [f32; 3],
+    pub velocity: [f32; 3],
+    pub heading: [f32; 3],
+    pub gain: f32,
+    pub max_accel: f32,
 }
 pub struct Pose {
     pub root: Mat4,
@@ -96,7 +147,10 @@ impl Session {
         );
         let skater = SkaterRuntime::load(root, &graphs, &physics, difficulty.key())?;
         eprintln!("IW4L_SKATE_LOAD skater {}ms", started.elapsed().as_millis());
+        let replay_ticks = (REPLAY_SECONDS / physics.period().as_secs_f32()).ceil() as usize + 1;
         Ok(Self {
+            replay: crate::camera::ReplayRecording::new(replay_ticks),
+            root: root.to_path_buf(),
             physics,
             skater,
             controls: PlayerControls::load(root)?,
@@ -104,6 +158,8 @@ impl Session {
             input: ControllerInput::default(),
             camera: CameraRuntime::load(root)?,
             markers: crate::session_marker::Runtime::load(root)?,
+            tow: None,
+            tow_steer: 0.0,
         })
     }
     /// A builder for collision to swap in later, usable on another thread.
@@ -199,6 +255,13 @@ impl Session {
         self.physics.set_difficulty(crate::difficulty::Difficulty::parse(difficulty)?);
         Ok(())
     }
+    /// SanAnskateas addition: the skater's stance, Skate 3's profile setting
+    /// ("Regular stance leads with the left foot, goofy leads with the
+    /// right"), through its own profile edit (`set_customisation`: the natural
+    /// stance and the animation's mirror). The port started him goofy.
+    pub fn set_stance(&mut self, goofy: bool) {
+        self.skater.animation.set_customisation(u32::from(goofy), 0);
+    }
     /// SanAnskateas addition: Skate 3's camera option, Low (the older games'
     /// "OG" camera) or High (Skate 3's default).
     pub fn set_camera_low(&mut self, low: bool) {
@@ -213,6 +276,18 @@ impl Session {
     pub fn truck_tightness(&self) -> f32 {
         self.physics.truck_tightness()
     }
+    /// SanAnskateas addition: scales the push top speed (MaxPushableSpeed,
+    /// 8.5 m/s) and each kick's target speed through the mashup's trainer
+    /// tuning; the camera's "at pushable speed" test follows it.
+    pub fn set_push_speed(&mut self, scale: f32) {
+        self.physics.trainer.push_speed = scale;
+        self.skater.ground.set_push_speed(scale);
+    }
+    /// SanAnskateas addition: scales how much speed one kick can add
+    /// (MaxPushDVStart/End) through the mashup's trainer tuning.
+    pub fn set_push_power(&mut self, scale: f32) {
+        self.physics.trainer.push_power = scale;
+    }
     /// SanAnskateas addition: a host stepping the engine itself (`tick`)
     /// gives the session marker's hold timer its time this way.
     pub fn collect_marker_time(&mut self, dt: f32) {
@@ -226,7 +301,66 @@ impl Session {
         self.input.publish_actions();
         self.advance_published()
     }
+    /// SanAnskateas addition: starts, updates (call each host frame) or ends
+    /// (None) skitching; see `Tow`.
+    pub fn set_tow(&mut self, tow: Option<Tow>) {
+        self.tow = tow.filter(|t| {
+            t.target.iter().chain(&t.velocity).chain(&t.heading).all(|v| v.is_finite()) && t.gain.is_finite() && t.max_accel.is_finite()
+        });
+    }
+    /// SanAnskateas addition: while skitching, the stick x (-1..1) that turns
+    /// the board along the vehicle; the host puts it in the input it sends.
+    pub fn tow_steer(&self) -> Option<f32> {
+        self.tow.map(|_| self.tow_steer)
+    }
+    /// SanAnskateas addition: one step of the tow (see `Tow`).
+    fn apply_tow(&mut self, t: Tow) {
+        use skate_core::physics::board::BodyId;
+        let dt = self.period();
+        let deck = &self.physics.board.bodies()[BodyId::Deck.index()].rates;
+        let (p, v) = (deck.position, deck.linear_velocity);
+        let want = [t.velocity[0] + (t.target[0] - p.x) * t.gain, t.velocity[2] + (t.target[2] - p.z) * t.gain];
+        let mut dv = [want[0] - v.x, want[1] - v.z];
+        let size = dv[0].hypot(dv[1]);
+        let limit = t.max_accel * dt;
+        if size > limit && size > 0.0 {
+            dv = dv.map(|d| d * (limit / size));
+        }
+        // The board's long axis (deck basis z), turned to point along the
+        // vehicle; the stick turns it by the angle between (Skate y is up).
+        let axis = deck.basis.columns[2];
+        let (mut ax, mut az) = (axis[0], axis[2]);
+        let (hx, hz) = (t.heading[0], t.heading[2]);
+        if ax * hx + az * hz < 0.0 {
+            ax = -ax;
+            az = -az;
+        }
+        // Positive: the heading is round from the axis about +y.
+        let angle = (az * hx - ax * hz).atan2(ax * hx + az * hz);
+        self.tow_steer = (angle * tow_steer_gain()).clamp(-1.0, 1.0);
+        // Skate's own steering can't turn the board as fast as a car turns
+        // (offline: 0.6 rad/s at 12 m/s, 0.3 at 20 lost it whatever the stick
+        // did), so the tow also turns board and skater together toward the
+        // heading, as one rigid turn about the deck (wheels stay in line).
+        let spin = deck.angular_velocity.y;
+        let want_spin = (angle * tow_yaw_gain()).clamp(-tow_yaw_max(), tow_yaw_max());
+        let dw = (want_spin - spin).clamp(-tow_yaw_accel() * dt, tow_yaw_accel() * dt);
+        if !(dv[0].is_finite() && dv[1].is_finite() && dw.is_finite()) {
+            return;
+        }
+        let bodies = self.physics.board.bodies_mut().iter_mut().chain(self.skater.skeleton.bodies_mut().iter_mut());
+        for body in bodies {
+            let r = body.rates.position;
+            let (rx, rz) = (r.x - p.x, r.z - p.z);
+            body.rates.linear_velocity.x += dv[0] + dw * rz;
+            body.rates.linear_velocity.z += dv[1] - dw * rx;
+            body.rates.angular_velocity.y += dw;
+        }
+    }
     fn advance_published(&mut self) -> Result<(), String> {
+        if let Some(t) = self.tow {
+            self.apply_tow(t);
+        }
         let published = self.input.tick_input();
         self.markers
             .advance(&self.input, &self.physics, &mut self.skater);
@@ -249,7 +383,42 @@ impl Session {
             &mut actions,
             published.controller_available(),
             &mut self.camera,
-        )
+        )?;
+        self.replay.record(&self.camera); // SanAnskateas addition: replays
+        Ok(())
+    }
+    /// SanAnskateas addition: the recording replays are made from: its first
+    /// tick and how many ticks it holds (up to `REPLAY_SECONDS`).
+    pub fn replay_span(&self) -> (u64, usize) {
+        self.replay.span()
+    }
+    /// SanAnskateas addition: forgets the recording (e.g. the skater was put
+    /// somewhere else: a replay starts there).
+    pub fn replay_clear(&mut self) {
+        self.replay.clear();
+    }
+    /// SanAnskateas addition: the camera of every recorded tick, filmed by
+    /// `graph`: 0 the gameplay camera as it was, 1..=4 Skate 3's replay
+    /// cameras (replay01..04_cameragraph) run afresh over the recording.
+    /// Collision is the world the skater is in now.
+    pub fn replay_cameras(&self, graph: u32) -> Result<Vec<ReplayCamera>, String> {
+        if graph == 0 {
+            return Ok(self.replay.game_cameras());
+        }
+        if graph > 4 {
+            return Err(format!("no replay camera {graph} (1-4)"));
+        }
+        let runtime = self.camera.with_graph(&self.root, &format!("replay0{graph}_cameragraph.stategraph"))?;
+        let environment = crate::camera::CameraGraphEnvironment {
+            camera_type: self.physics.camera_type,
+            on_road: false,
+            ledge_left: false,
+            ledge_right: false,
+            volumes: Vec::new(),
+        };
+        let g = self.physics.settings.step.simulation.gravity_acceleration;
+        self.replay.cameras(runtime, self.physics.settings.step.simulation.time_step, self.physics.world(),
+            [g.x, g.y, g.z, 0.0], &environment)
     }
     /// Deterministic raw-packet entry point for playback/diagnostics.
     pub fn tick(&mut self, input: Controls) -> Result<(), String> {
@@ -346,17 +515,86 @@ pub struct CollisionBuilder {
     material: skate_core::physics::contact::RetailContactMaterial,
 }
 
+/// SanAnskateas addition: a collision triangle straight from Skate 3's own
+/// ClusteredMesh data (the object dropper's objects): its packed surface id
+/// is kept as it is, and its edge codes too unless `edges` is None (then
+/// they're worked out from the triangles around it, like the host's).
+#[derive(Clone, Copy)]
+pub struct NativeTriangle {
+    pub points: [[f32; 3]; 3],
+    pub edges: Option<[u8; 3]>,
+    pub surface: u16,
+}
+
 impl CollisionBuilder {
     pub fn build(
         &self,
         triangles: Vec<[[f32; 3]; 3]>,
         rails: Vec<Vec<[f32; 3]>>,
     ) -> Result<PreparedCollision, String> {
-        let map = collision_map(triangles, rails, [0.; 3], 0.);
+        self.build_with_native(triangles, rails, Vec::new())
+    }
+
+    /// SanAnskateas addition: `build` plus native triangles.
+    pub fn build_with_native(
+        &self,
+        triangles: Vec<[[f32; 3]; 3]>,
+        rails: Vec<Vec<[f32; 3]>>,
+        native: Vec<NativeTriangle>,
+    ) -> Result<PreparedCollision, String> {
+        let mut map = collision_map(triangles, rails, [0.; 3], 0.);
+        add_native(&mut map, native);
         Ok(PreparedCollision {
             world: crate::skate_world::collision_world(&map, self.material)?,
             grind: std::sync::Arc::new(crate::grind_world::StaticProvider::new(Some(&map))?),
         })
+    }
+}
+
+/// SanAnskateas addition: native triangles join the map with their own edge
+/// data. collision_world packs a triangle's surface from its material
+/// (audio | physics << 7 | pattern << 12), so each retail surface id gets a
+/// material that packs back to it.
+fn add_native(map: &mut SkateMap, native: Vec<NativeTriangle>) {
+    let mut materials = std::collections::HashMap::<u16, u32>::new();
+    for t in native {
+        let material = *materials.entry(t.surface).or_insert_with(|| {
+            map.materials.push(material(
+                format!("retail surface {}", t.surface),
+                u32::from(t.surface & 0x7f),
+                u32::from((t.surface >> 7) & 0x1f),
+                u32::from(t.surface >> 12),
+            ));
+            map.materials.len() as u32
+        });
+        map.geometry.collision.push(Collision {
+            points: t.points,
+            surface: u32::from(t.surface),
+            material,
+            native_edges: t.edges,
+        });
+    }
+}
+
+/// The collision map's material (only its packed surface parts differ).
+fn material(name: String, audio: u32, physics: u32, pattern: u32) -> skate_data::skate_map::Material {
+    skate_data::skate_map::Material {
+        name,
+        flags: 0,
+        friction: 0.8,
+        restitution: 0.,
+        color: [1.; 3],
+        roughness: 1.,
+        emissive: 0.,
+        textures: [0; 5],
+        indirect_strength: 1.,
+        alpha_mode: 0,
+        alpha_cutoff: 0.5,
+        audio,
+        physics,
+        pattern,
+        depth_layer: None,
+        retail_definition: None,
     }
 }
 
@@ -373,24 +611,7 @@ fn collision_map(
             spawn,
             heading,
             environment: vec![],
-            materials: vec![skate_data::skate_map::Material {
-                name: "MW2".into(),
-                flags: 0,
-                friction: 0.8,
-                restitution: 0.,
-                color: [1.; 3],
-                roughness: 1.,
-                emissive: 0.,
-                textures: [0; 5],
-                indirect_strength: 1.,
-                alpha_mode: 0,
-                alpha_cutoff: 0.5,
-                audio: 0,
-                physics: 0,
-                pattern: 0,
-                depth_layer: None,
-                retail_definition: None,
-            }],
+            materials: vec![material("MW2".into(), 0, 0, 0)],
             textures: vec![],
             geometry: Geometry {
                 vertices: vec![],
@@ -448,6 +669,48 @@ impl InputFrame {
     }
     pub fn controller(&self) -> Option<usize> {
         self.samples.iter().position(Result::is_ok)
+    }
+    /// SanAnskateas addition: the host is aiming a gun (RB held; LB fires,
+    /// the right stick aims). Skate doesn't see RB, LB or the right stick;
+    /// RT stands in for RB (the plant) and gives up its own grab (the gun
+    /// hand). The packet number changes with the filter, so Skate takes the
+    /// new state even when nothing was pressed in between.
+    pub fn aim_filter(&mut self) {
+        const LB: u16 = 0x0100;
+        const RB: u16 = 0x0200;
+        for sample in self.samples.iter_mut() {
+            if let Ok(packet) = sample {
+                let state = &mut packet.state;
+                let plant = state.triggers[1] > 30; // XINPUT_GAMEPAD_TRIGGER_THRESHOLD
+                state.buttons &= !(LB | RB);
+                if plant {
+                    state.buttons |= RB;
+                }
+                state.triggers[1] = 0;
+                state.right = [0, 0];
+                packet.number ^= 0x8000_0000;
+            }
+        }
+    }
+    /// SanAnskateas addition: skitching. The left stick's x is `x` (-1..1:
+    /// the tow steers the board along the vehicle; the player's stick moves
+    /// him along its bumper instead), its y is dropped (up grabs the car), and
+    /// so are RB (no plant), A and B (they let go: no push or brake). The
+    /// packet number follows the new value, so Skate takes it even when the
+    /// pad itself didn't change.
+    pub fn skitch_filter(&mut self, x: f32) {
+        const RB: u16 = 0x0200;
+        const A: u16 = 0x1000;
+        const B: u16 = 0x2000;
+        let x = (x.clamp(-1.0, 1.0) * 32767.0) as i16;
+        for sample in self.samples.iter_mut() {
+            if let Ok(packet) = sample {
+                packet.state.buttons &= !(RB | A | B);
+                packet.state.left[0] = x;
+                packet.state.left[1] = 0;
+                packet.number = packet.number.wrapping_mul(31).wrapping_add(u32::from(x as u16)) | 0x4000_0000;
+            }
+        }
     }
     pub fn buttons(&self) -> u16 {
         self.samples

@@ -1,0 +1,28 @@
+# Shooting people in vehicles (user 2026-10-13: "NPCs in cars and on bikes
+# can't be shot and killed through the windshield as usual"; no lock-on for
+# them, also the user's). A parked car facing him with a driver: the
+# `driver` command probes the shot's own line test (GTA's line options +
+# its occupant check) through the windshield and the back window ("Test: a
+# shot ... the shot goes to THE DRIVER") before GTA's AI gets him out; then
+# the Desert Eagle fired by free aim ("Aim:   the shot hit ...").
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 24 100
+option 6 1                   # goofy: the test's "ahead" is his real ahead
+skate
+idle 30
+respawn 2000 -2494 13.6 90
+idle 60
+car 405 10 0 0               # facing him, 10 m ahead
+wait 20
+driver
+aimhold RB LB
+idle 60
+aimhold none
+idle 20
+pedlog
+screen driver-shot
+quit

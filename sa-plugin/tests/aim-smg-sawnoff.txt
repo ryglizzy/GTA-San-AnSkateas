@@ -1,0 +1,135 @@
+# UZI, Tec-9, sawn-off (user 2026-10-11): gangster style, the pistol's
+# hand-over, and GTA's own reload animation (sawn-off; the SMGs too) on the
+# board. Per gun: target on his right (gun in the right hand), on his left
+# (left hand), a frame caught mid hand-over, rolling both stances turning
+# while locked. The sawn-off then fires until it reloads, photographed
+# through the reload. SK_LOCK_SIDE picks the side (-1 right, 1 left).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 28 900
+weapon 32 900
+weapon 26 300
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+ped 7 14 -3
+ped 7 -14 3
+ped 7 -3 11
+wait 30
+env SK_ARM_TRACE 1
+# ---------------- UZI
+weapon 28 900
+idle 20
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 60
+shoot s-uzi-A-right angles=45,135,225,315 dist=2.0 height=0.4 target=1.2
+aimhold none
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+shoot s-uzi-B-left angles=45,135,225,315 dist=2.0 height=0.4 target=1.2
+aimhold none
+idle 30
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 12
+shoot s-uzi-handover angles=45,315 dist=1.8 height=0.4 target=1.2
+idle 60
+aimhold none
+idle 30
+roll 3
+idle 30
+aimhold RB
+idle 30
+pad 40 ls=0.6,0
+shoot s-uzi-C-turnR angles=90,270 dist=2.2 height=0.4 target=1.2
+pad 40 ls=-0.6,0
+shoot s-uzi-C-turnL angles=90,270 dist=2.2 height=0.4 target=1.2
+aimhold none
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+# ---------------- Tec-9
+weapon 32 900
+idle 20
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 60
+shoot s-tec9-A-right angles=45,135,225,315 dist=2.0 height=0.4 target=1.2
+aimhold none
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+shoot s-tec9-B-left angles=45,135,225,315 dist=2.0 height=0.4 target=1.2
+aimhold none
+idle 30
+roll -3
+idle 30
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 30
+pad 40 ls=0.6,0
+shoot s-tec9-D-turnR angles=90,270 dist=2.2 height=0.4 target=1.2
+pad 40 ls=-0.6,0
+shoot s-tec9-D-turnL angles=90,270 dist=2.2 height=0.4 target=1.2
+aimhold none
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+# ---------------- sawn-off
+weapon 26 300
+idle 20
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 60
+shoot s-sawn-A-right angles=45,135,225,315 dist=2.0 height=0.4 target=1.2
+aimhold none
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+shoot s-sawn-B-left angles=45,135,225,315 dist=2.0 height=0.4 target=1.2
+aimhold none
+idle 30
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 12
+shoot s-sawn-handover angles=45,315 dist=1.8 height=0.4 target=1.2
+idle 60
+aimhold RB LB                # fire until it reloads (right hand)
+idle 40
+shoot s-sawn-reload1 angles=45,315 dist=1.8 height=0.4 target=1.2
+idle 15
+shoot s-sawn-reload2 angles=45,315 dist=1.8 height=0.4 target=1.2
+idle 15
+shoot s-sawn-reload3 angles=45,315 dist=1.8 height=0.4 target=1.2
+idle 15
+shoot s-sawn-reload4 angles=45,315 dist=1.8 height=0.4 target=1.2
+idle 15
+shoot s-sawn-reload5 angles=45,315 dist=1.8 height=0.4 target=1.2
+idle 15
+shoot s-sawn-reload6 angles=45,315 dist=1.8 height=0.4 target=1.2
+idle 15
+shoot s-sawn-reload7 angles=45,315 dist=1.8 height=0.4 target=1.2
+idle 15
+shoot s-sawn-reload8 angles=45,315 dist=1.8 height=0.4 target=1.2
+aimhold none
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB LB                # and in the left hand (mirrored)
+idle 90
+shoot s-sawn-reloadL1 angles=135,225 dist=1.8 height=0.4 target=1.2
+idle 20
+shoot s-sawn-reloadL2 angles=135,225 dist=1.8 height=0.4 target=1.2
+idle 20
+shoot s-sawn-reloadL3 angles=135,225 dist=1.8 height=0.4 target=1.2
+aimhold none
+idle 20
+quit

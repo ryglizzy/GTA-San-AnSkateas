@@ -26,6 +26,9 @@ struct SkateApi {
     decltype(&sk_set_velocity) set_velocity = nullptr;
     decltype(&sk_knock) knock = nullptr;
     decltype(&sk_update) update = nullptr;
+    decltype(&sk_update_async) update_async = nullptr;
+    decltype(&sk_set_input_filter) set_input_filter = nullptr;
+    decltype(&sk_set_tow) set_tow = nullptr;
     decltype(&sk_step) step = nullptr;
     decltype(&sk_suspend_input) suspend_input = nullptr;
     decltype(&sk_period) period = nullptr;
@@ -41,7 +44,17 @@ struct SkateApi {
     decltype(&sk_set_difficulty) set_difficulty = nullptr;
     decltype(&sk_set_camera) set_camera = nullptr;
     decltype(&sk_set_trucks) set_trucks = nullptr;
+    decltype(&sk_set_stance) set_stance = nullptr;
+    decltype(&sk_objects_load) objects_load = nullptr;
+    decltype(&sk_objects_triangles) objects_triangles = nullptr;
+    decltype(&sk_objects_set) objects_set = nullptr;
     decltype(&sk_last_error) last_error = nullptr;
+    decltype(&sk_take_note) take_note = nullptr;
+    decltype(&sk_replay_span) replay_span = nullptr; // replays
+    decltype(&sk_replay_cameras) replay_cameras = nullptr;
+    decltype(&sk_replay_clear) replay_clear = nullptr;
+    decltype(&sk_board_joints) board_joints = nullptr;
+    decltype(&sk_board_pose_joints) board_pose_joints = nullptr;
 
     // Returns an empty string on success, otherwise what went wrong.
     std::string Load(const std::wstring& path) {
@@ -71,6 +84,9 @@ struct SkateApi {
         bind(set_velocity, "sk_set_velocity");
         bind(knock, "sk_knock");
         bind(update, "sk_update");
+        bind(update_async, "sk_update_async");
+        bind(set_input_filter, "sk_set_input_filter");
+        bind(set_tow, "sk_set_tow");
         bind(step, "sk_step");
         bind(suspend_input, "sk_suspend_input");
         bind(period, "sk_period");
@@ -86,7 +102,17 @@ struct SkateApi {
         bind(set_difficulty, "sk_set_difficulty");
         bind(set_camera, "sk_set_camera");
         bind(set_trucks, "sk_set_trucks");
+        bind(set_stance, "sk_set_stance");
+        bind(objects_load, "sk_objects_load");
+        bind(objects_triangles, "sk_objects_triangles");
+        bind(objects_set, "sk_objects_set");
         bind(last_error, "sk_last_error");
+        bind(take_note, "sk_take_note");
+        bind(replay_span, "sk_replay_span");
+        bind(replay_cameras, "sk_replay_cameras");
+        bind(replay_clear, "sk_replay_clear");
+        bind(board_joints, "sk_board_joints");
+        bind(board_pose_joints, "sk_board_pose_joints");
         if (!missing.empty()) {
             return "skate_ffi.dll is missing functions (wrong version?): " + missing;
         }

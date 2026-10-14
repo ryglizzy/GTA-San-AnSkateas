@@ -1,0 +1,51 @@
+# Object dropper, step 3: Skate 3 objects as GTA objects. Kinds are
+# objects.txt lines (0 = first): 1 large quarter pipe, 4 large kicker,
+# 18 flat rail (low), 24 guard rail, 29 short pipe (laid down), 30 manual pad,
+# 41 Jersey barrier. Photos: on foot (GTA's lighting at noon), skating
+# (Skate's camera), riding into a kicker (log: "Ground: texture skate_wood_..."),
+# and a car rolling through a Jersey barrier with traffic bumps off.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+drop 18 8 0 0 0 0            # flat rail along his heading, 8 m ahead
+drop 30 8 6 0 0 0            # manual pad on his left
+drop 29 8 -4 0 0 0           # short pipe, laid down, on his right
+drop 24 9 -9 90 0 0          # guard rail, along his heading
+drop 1 20 -6 0 0 0           # large quarter pipe
+drop 41 20 6 0 0 0           # Jersey barrier
+wait 30
+screen dropper-onfoot
+shoot dropper-around angles=0,180 dist=9 height=2 target=1
+skate
+idle 90
+screen dropper-skating
+respawn 1990 -2494 13.6 90
+idle 60
+drop 4 10 0 0 0 0            # large kicker in his path
+drop 4 10 4 180 0 0          # and one turned round, beside it
+idle 60
+screen dropper-kickers
+pad 25 A
+idle 10
+pad 25 A
+idle 40
+shoot kicker-a angles=60,240 dist=5 target=0.8
+idle 20
+shoot kicker-b angles=60,240 dist=5 target=0.8
+idle 60
+respawn 1930 -2494 13.6 90
+idle 60
+drop 41 7 0 0 0 0            # Jersey barrier across his path
+idle 60
+car 400 16 0 6               # a car rolls at him through the barrier (traffic bumps off)
+idle 100
+shoot barrier-a angles=60,240 dist=6 target=1
+idle 20
+shoot barrier-b angles=60,240 dist=6 target=1
+idle 60
+dropclear
+idle 30
+screen dropper-cleared
+quit

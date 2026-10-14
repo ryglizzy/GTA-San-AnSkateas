@@ -20,6 +20,8 @@ cl /nologo /W3 /Fe:%OUT%\options.exe /Fo:%OUT%\ tests-c\options.c %OUT%\skate_ff
 cl /nologo /W3 /Fe:%OUT%\bail.exe /Fo:%OUT%\ tests-c\bail.c %OUT%\skate_ffi.dll.lib /link /LARGEADDRESSAWARE || exit /b 1
 cl /nologo /W3 /Fe:%OUT%\landing.exe /Fo:%OUT%\ tests-c\landing.c %OUT%\skate_ffi.dll.lib /link /LARGEADDRESSAWARE || exit /b 1
 cl /nologo /W3 /Fe:%OUT%\grind.exe /Fo:%OUT%\ tests-c\grind.c %OUT%\skate_ffi.dll.lib /link /LARGEADDRESSAWARE || exit /b 1
+cl /nologo /W3 /Fe:%OUT%\replay.exe /Fo:%OUT%\ tests-c\replay.c %OUT%\skate_ffi.dll.lib /link /LARGEADDRESSAWARE || exit /b 1
+cl /nologo /W3 /Fe:%OUT%\stance.exe /Fo:%OUT%\ tests-c\stance.c %OUT%\skate_ffi.dll.lib /link /LARGEADDRESSAWARE || exit /b 1
 rem The offline checks need converted Skate data: build.cmd <skate-data\assets>
 if not "%~1"=="" %OUT%\smoke.exe %1 || exit /b 1
 rem build.cmd <skate-data\assets> push   also measures push speeds per difficulty
@@ -30,4 +32,8 @@ rem build.cmd <skate-data\assets> marker  checks a marker set on foot returns fa
 if /i "%~2"=="marker" %OUT%\marker.exe %1
 rem build.cmd <skate-data\assets> options  checks difficulty, camera and trucks change live
 if /i "%~2"=="options" %OUT%\options.exe %1
+rem build.cmd <skate-data\assets> replay  films a 40 s ride with each replay camera
+if /i "%~2"=="replay" %OUT%\replay.exe %1
+rem build.cmd <skate-data\assets> stance  checks Regular leads with the left foot, Goofy the right
+if /i "%~2"=="stance" %OUT%\stance.exe %1
 rem grind.exe (run it yourself) grinds in a dumped world: see tests-c\grind.c

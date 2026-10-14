@@ -8,11 +8,54 @@ own streets, with Skate 3's camera, tricks, grinds and bails.
 No game files come with this mod: Setup builds what it needs from YOUR copies
 of both games. You need to own GTA San Andreas (PC) and Skate 3 (Xbox 360).
 
-Updating from 1.0? Unzip this version anywhere and run its Setup.cmd (step 4):
-it updates the mod in place. Your settings are kept and new ones added, your
-Skate data stays, and it asks for default.xex once to make the new sounds.
-Difficulty moves from Normal (1.0's default) to Easy, the new default, once;
-change it any time in the pause menu (Options > SAN ANSKATEAS).
+Updating from 1.0 or 1.1? Unzip this version anywhere and run its Setup.cmd
+(step 4): it updates the mod in place. Your settings are kept and new ones
+added, your Skate data stays, and it asks for default.xex once to make the
+new things (the object dropper's ramps and rails, Hall of Meat's bones, and
+from 1.0 the sounds). From 1.0, Difficulty moves from Normal to Easy, the new
+default, once; change it any time in the pause menu (Options > SAN ANSKATEAS).
+Note for 1.1 players: CJ now rides Regular (left foot forward) by default.
+1.1 always rode Goofy; pick it back in Options > SAN ANSKATEAS > STANCE.
+
+
+What's new in 1.2
+-----------------
+New:
+- Replays, like Skate 3's Instant Replay: press BACK while skating to watch
+  the last 30 seconds. Play, rewind, scrub and step frame by frame with
+  Skate 3's cameras (Game, Follow, Tripod, Free and its four replay
+  cameras). Split the timeline into clips with markers and give each clip
+  its own camera, zoom, speed and one of 12 effects (80's, Sepia, Negative,
+  CrazyFishEye...). The world plays back too: pedestrians, cars, gunfire,
+  rockets, grenades, explosions and fires, with the sounds.
+- Hall of Meat: a bail that breaks a bone goes to slow motion and shows
+  Skate 3's X-ray skeleton over CJ until he's back on the board, broken
+  bones red, hard hits white. Visuals only: it doesn't hurt CJ's health.
+- Guns on the board: hold RB to aim and press LB to fire, rolling, in the
+  air or grinding. Lock on to people or aim freely. Every weapon CJ carries
+  works and is held properly: pistols gangster style, rifles and shotguns
+  braced at the shoulder, dual wielding at Hitman skill, rocket launchers,
+  the minigun, and underhand grenade, molotov and satchel throws. CJ passes
+  a gun to his other hand as targets move round him.
+- Skitching: push the left stick up behind a car to grab on, A or B to let
+  go. CJ holds on with his leading hand and can shoot one-handed guns or
+  throw grenades with the other.
+- Object dropper: hold LB and press X while skating to place Skate 3's own
+  ramps, rails, ledges and benches anywhere, then skate them.
+- New pause menu settings (Options > SAN ANSKATEAS): Stance (Regular or
+  Goofy), Aim Lock-On (Auto or Manual), Button Icons (Xbox or PlayStation),
+  Traffic Object Collision (cars and people bump into dropped objects) and
+  Save Placed Objects (dropped objects kept with your saves).
+
+Fixed and improved:
+- Ollieing out of a darkslide no longer resets CJ onto the board.
+- No more jitter when riding near traffic, and a smoother framerate on
+  slower PCs (the Skate engine now runs alongside the game).
+- Curbs you used to slip into and bail on now stop the board properly.
+- Scores no longer drop when you land.
+- Stopped cars are solid to ollie onto, and moving cars hit you reliably.
+- A Skate engine crash in some interiors is fixed.
+- A faster top push speed, and a gentler first push.
 
 
 What's new in 1.1
@@ -76,9 +119,10 @@ Step 4: Install the mod
 3. Click Yes if it found your GTA San Andreas folder, or pick it yourself.
 4. Pick default.xex from your Skate 3 folder (step 2). The Skate data is made
    in a few seconds; then Skate 3's sounds and soundtrack (for SK8-FM) are
-   made, which takes a few minutes and about 150 MB.
+   made, which takes a few minutes and about 150 MB, and the object dropper's
+   ramps and rails and Hall of Meat's bones, which take a moment.
    Already installed an older version? Run this Setup: it keeps your Skate
-   data and settings and only asks for default.xex to make the sounds.
+   data and settings and only asks for default.xex to make what's new.
 
 
 Step 5: Play
@@ -96,9 +140,31 @@ While skating:
   the radio station.
 - The radio plays like in a car: GTA's stations, plus SK8-FM, Skate 3's own
   soundtrack.
+- Guns: hold RB to aim, LB fires. While aiming, RT does Skate's plant (RB's
+  job otherwise). Push the left stick toward someone to lock on to them.
+  D-pad left/right switches weapons. Throwing weapons: hold LB to wind up,
+  let go to throw.
+- Skitching: left stick up behind a car (board on the ground) grabs it; A or
+  B lets go.
+- Object dropper: hold LB, press X. The build camera shows what you're
+  placing and the controls (A drops it, X removes one, Y undoes, B closes).
+- Replay: press BACK. In the replay:
+      A                  Play / Stop
+      LT / RT            Rewind / Forward (harder = faster)
+      LB / RB            Back / forward one frame
+      D-pad left/right   Camera
+      X                  Place / Delete Marker (splits the timeline into clips)
+      L3 / R3            Previous / Next Marker
+      Y                  Edit Clip: camera, zoom, speed, effect, In/Out points
+      BACK               Hide the replay's screen
+      B                  Exit
+  Follow, Tripod and Free cameras are moved with the sticks and D-pad
+  up/down (shown on screen).
 
 Settings: pause the game, then Options > SAN ANSKATEAS for Difficulty,
-Camera and Trucks. Everything else is in SanAnskateas.ini in the game folder.
+Camera, Trucks, Traffic Object Collision, Button Icons, Aim Lock-On, Stance
+and Save Placed Objects. Everything else is in SanAnskateas.ini in the game
+folder.
 
 
 If something's wrong

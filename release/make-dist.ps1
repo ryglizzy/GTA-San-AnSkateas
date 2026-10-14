@@ -15,7 +15,7 @@ Copy-Item -LiteralPath "$root\sa-plugin\build\SanAnskateas.asi", "$root\sa-plugi
 Copy-Item -LiteralPath "$root\skate-ffi\target\i686-pc-windows-msvc\release\skate_ffi.dll" -Destination "$out\mod\SanAnskateas"
 Copy-Item -LiteralPath "$mashupRelease\skate\iw4l-skate-convert.exe" -Destination "$out\converter"
 Copy-Item -LiteralPath "$mashupRelease\skate\licenses" -Destination "$out\converter" -Recurse
-Copy-Item -LiteralPath "$root\sa-plugin\build\skate-audio.exe" -Destination "$out\converter"
+Copy-Item -LiteralPath "$root\sa-plugin\build\skate-audio.exe", "$root\sa-plugin\build\skate-objects.exe" -Destination "$out\converter"
 
 # vgmstream (decodes Skate 3's Xbox audio for skate-audio.exe): the pinned
 # official 32-bit Windows release, fetched once into release\vgmstream.
@@ -48,7 +48,7 @@ Copy-Item -LiteralPath "$root\plugin-sdk\LICENSE" -Destination "$out\licenses\pl
 # Nothing from either game may ship: Skate 3's files and anything made from
 # them (data, audio, trick names, board/rig), GTA's files and collision dumps.
 $gameExtensions = '.xex', '.abin', '.rx2', '.r2b', '.stategraph', '.glb', '.img', '.txd', '.dff', '.col', '.ipl', '.ide',
-    '.wav', '.m4a', '.mp3', '.ogg', '.snr', '.sns', '.xma', '.xwb', '.big', '.mus', '.mpf', '.abk', '.bnk', '.ast', '.csi', '.tris', '.png', '.dds'
+    '.wav', '.m4a', '.mp3', '.ogg', '.snr', '.sns', '.xma', '.xwb', '.big', '.mus', '.mpf', '.abk', '.bnk', '.ast', '.csi', '.tris', '.png', '.dds', '.skom', '.rwcm'
 $gameNames = 'board.json', 'rig.json', 'skater-collections.json', 'trick-names.txt', 'gta_sa.exe', 'gta-sa.exe'
 function Test-GameFile([string]$name) {
     return ([System.IO.Path]::GetExtension($name).ToLowerInvariant() -in $gameExtensions) -or ([System.IO.Path]::GetFileName($name) -in $gameNames)

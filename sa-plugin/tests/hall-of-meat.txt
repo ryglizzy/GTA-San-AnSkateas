@@ -1,0 +1,67 @@
+# Hall of Meat (user 2026-10-11): bones that stop hard in a bail turn white
+# (a hard hit) or red (broken); the first break slows time and shows the
+# X-ray (darkened screen, skeleton over him). Hard difficulty, drops from
+# 12 m and 25 m onto the runway, then a fast car. "Hall of Meat:" log lines
+# name every break and the bail's summary. Screens around each impact.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+option 0 2                   # difficulty: hard (easy shrugs off drops)
+env SK_HOM_TRACE 1           # logs big speed losses that touched nothing
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 150
+# ---------------- 12 m drop
+respawn 1990 -2494 26 90
+idle 80
+screen h1-fall
+idle 8
+screen h2
+idle 8
+screen h3
+idle 8
+screen h4
+idle 8
+screen h5
+idle 8
+screen h6
+idle 300
+# ---------------- 25 m drop
+respawn 1990 -2494 39 90
+idle 120
+screen h7
+idle 8
+screen h8
+idle 8
+screen h9
+idle 8
+screen h10
+idle 8
+screen h11
+idle 300
+# ---------------- a fast car
+respawn 1990 -2494 13.6 90
+idle 150
+car 400 14 0 15
+idle 50
+screen h12
+idle 8
+screen h13
+idle 8
+screen h14
+idle 300
+# ---------------- a low sedan (Sentinel)
+respawn 1990 -2494 13.6 90
+idle 150
+car 405 14 0 15
+idle 50
+screen h15
+idle 8
+screen h16
+idle 8
+screen h17
+idle 300
+quit

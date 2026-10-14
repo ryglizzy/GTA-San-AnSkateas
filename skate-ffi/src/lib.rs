@@ -9,16 +9,18 @@
 //! and -1 on failure; `sk_last_error` then says why. See include/skate_ffi.h.
 
 mod board_export;
+mod objects;
 mod rails;
 mod smooth;
 
 use bevy::math::{Mat4, Vec3, Vec4};
-use skate_host::bridge::{CollisionBuilder, ControllerTransport, Controls, Pose, PreparedCollision, Session};
+use skate_host::bridge::{CollisionBuilder, ControllerTransport, Controls, Pose, PreparedCollision, Session, Tow};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::{Mutex, Once, mpsc};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, Once, mpsc};
 use std::thread::JoinHandle;
 
 /// IW4L gives every thread that runs Skate code this much stack.
@@ -51,9 +53,21 @@ pub struct SkPose {
     pub camera_fov: f32,
 }
 
+/// One recorded engine tick's camera for a replay (SanAnskateas), host space.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SkReplayCamera {
+    pub tick: u64,
+    pub position: [f32; 3],
+    pub forward: [f32; 3],
+    pub up: [f32; 3],
+    pub fov: f32,
+}
+
 // The header declares the same sizes; a mismatch would corrupt every call.
 const _: () = assert!(size_of::<SkControls>() == 12);
 const _: () = assert!(size_of::<SkPose>() == 136);
+const _: () = assert!(size_of::<SkReplayCamera>() == 48);
 
 /// What the installed world holds (see `sk_world_info`).
 #[repr(C)]
@@ -283,6 +297,8 @@ struct Worker {
     world: SkWorldInfo,
     track: Tracker,
     meters_per_unit: f32,
+    filter: Arc<AtomicU32>, // sk_set_input_filter's flags, read at each update
+    tow: Arc<Mutex<Option<Tow>>>, // sk_set_tow's, read at each update and step
 }
 
 impl Worker {
@@ -408,6 +424,21 @@ fn body_frame(pos: impl Fn(&str) -> Option<Vec3>) -> Option<bevy::math::Mat3> {
     Some(bevy::math::Mat3::from_cols(forward.cross(up), forward, up))
 }
 
+/// Push top speed as a share of Skate 3's own (MaxPushableSpeed, 8.5 m/s in
+/// every difficulty); each kick's target speed scales with it, so it takes
+/// about the same number of kicks. 10.35 m/s (user 2026-10-09; 9.35 before
+/// that); a head-on curb at full push beats Easy's 9.0 m/s impact
+/// forgiveness and bails.
+const PUSH_SPEED: f32 = 10.35 / 8.5;
+/// `sk_set_input_filter` flag: the host is aiming a gun (see
+/// `InputFrame::aim_filter`).
+const INPUT_AIMING: u32 = 1;
+
+/// How much speed one kick can add, as a share of Skate 3's own
+/// (MaxPushDVStart/End). Barely changes the kick count on Easy (0.65 still
+/// reached top on the same kick: kicks there stop at the animation's target).
+const PUSH_POWER: f32 = 1.0;
+
 /// A rig constant, which test runs can override through the environment
 /// variable SK_<name> (the plugin's -sktest scripts set them).
 fn tuned(name: &str, default: f32) -> f32 {
@@ -421,27 +452,43 @@ unsafe fn optional_name(p: *const c_char) -> Option<String> {
 /// The rail finder was tuned on MW2 maps, in inches.
 const RAIL_UNITS_PER_METER: f32 = 1.0 / 0.0254;
 
-/// Finds rails in host-space triangles and builds Skate collision from both.
-fn prepare_world(builder: CollisionBuilder, host: Vec<[[f32; 3]; 3]>, meters_per_unit: f32, generation: u32) -> Result<Built, String> {
+/// Finds rails in host-space triangles and builds Skate collision from both,
+/// with the placed objects in the same area.
+fn prepare_world(
+    builder: CollisionBuilder,
+    host: Arc<Vec<[[f32; 3]; 3]>>,
+    placed: Arc<objects::Placed>,
+    meters_per_unit: f32,
+    generation: u32,
+) -> Result<Built, String> {
     let started = std::time::Instant::now();
     // San Andreas' rough seams and wobbly rails evened out first (smooth.rs);
     // SK_SMOOTH=0 in the environment turns it off, for comparing.
     let mut host: Vec<[Vec3; 3]> = host.iter().map(|t| t.map(Vec3::from_array)).collect();
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for p in host.iter().flatten() {
+        lo = lo.min(*p);
+        hi = hi.max(*p);
+    }
+    let margin = Vec3::splat(5.0 / meters_per_unit);
+    let near = placed.near(lo - margin, hi + margin);
     let smoothing = tuned("SMOOTH", 1.0) != 0.0;
     let mut report = smooth::Report::default();
     if smoothing {
         smooth::weld(&mut host, 1.0 / meters_per_unit, &mut report);
     }
     smooth::drop_copies(&mut host, 1.0 / meters_per_unit);
-    let to_rail_units = meters_per_unit * RAIL_UNITS_PER_METER;
-    let rail_space: Vec<[Vec3; 3]> = host.iter().map(|t| t.map(|p| p * to_rail_units)).collect();
-    let (found, _) = rails::find(&rail_space);
-    let mut found: Vec<Vec<Vec3>> = found.into_iter().map(|rail| rail.into_iter().map(|p| p / to_rail_units).collect()).collect();
-    if smoothing {
-        found = smooth::smooth_rails(found, 1.0 / meters_per_unit, &mut report);
+    // Placed objects' rails: found like the host's (all their triangles join
+    // the search unchanged, so the ground around them counts), or Skate's own
+    // splines for the objects the finder sees nothing on (objects.rs).
+    let mut rails = find_rails(&host, &near.host, meters_per_unit, smoothing, &mut report);
+    rails.extend(near.splines);
+    // Faceless curb steps get a wall (smooth.rs), after the rails so lips
+    // are found as before. SK_CURBS=0 in the environment leaves them open.
+    if tuned("CURBS", 1.0) != 0.0 {
+        smooth::close_steps(&mut host, 1.0 / meters_per_unit);
     }
-    let rails: Vec<Vec<[f32; 3]>> =
-        found.iter().map(|rail| rail.iter().map(|p| to_skate(*p, meters_per_unit).to_array()).collect()).collect();
+    let native = near.native;
     let tris: Vec<[[f32; 3]; 3]> = host
         .iter()
         .filter_map(|t| {
@@ -450,10 +497,34 @@ fn prepare_world(builder: CollisionBuilder, host: Vec<[[f32; 3]; 3]>, meters_per
             (area > 1e-12).then(|| p.map(|v| v.to_array()))
         })
         .collect();
-    let mut info = SkWorldInfo { generation, triangles: tris.len() as u32, rails: rails.len() as u32, ..SkWorldInfo::default() };
-    let prepared = builder.build(tris, rails)?;
+    let mut info = SkWorldInfo {
+        generation,
+        triangles: (tris.len() + native.len()) as u32,
+        rails: rails.len() as u32,
+        ..SkWorldInfo::default()
+    };
+    let prepared = builder.build_with_native(tris, rails, native)?;
     info.build_ms = started.elapsed().as_secs_f32() * 1000.0;
     Ok((generation, prepared, info))
+}
+
+/// Grind rails (Skate space) over host-space triangles plus `extra` ones
+/// (placed objects: searched but never welded or smoothed as triangles).
+fn find_rails(
+    host: &[[Vec3; 3]],
+    extra: &[[Vec3; 3]],
+    meters_per_unit: f32,
+    smoothing: bool,
+    report: &mut smooth::Report,
+) -> Vec<Vec<[f32; 3]>> {
+    let to_rail_units = meters_per_unit * RAIL_UNITS_PER_METER;
+    let rail_space: Vec<[Vec3; 3]> = host.iter().chain(extra).map(|t| t.map(|p| p * to_rail_units)).collect();
+    let (found, _) = rails::find(&rail_space);
+    let mut found: Vec<Vec<Vec3>> = found.into_iter().map(|rail| rail.into_iter().map(|p| p / to_rail_units).collect()).collect();
+    if smoothing {
+        found = smooth::smooth_rails(found, 1.0 / meters_per_unit, report);
+    }
+    found.iter().map(|rail| rail.iter().map(|p| to_skate(*p, meters_per_unit).to_array()).collect()).collect()
 }
 
 /// Finite host-space triangles from 9 floats each.
@@ -467,6 +538,76 @@ unsafe fn host_triangles(triangles: *const f32, triangle_count: u32) -> Result<V
 }
 
 type Job = Box<dyn FnOnce(&mut Worker) + Send>;
+
+/// What the per-frame getters read, copied from the engine after its last
+/// step (they never wait for a step under way: see `sk_update_async`).
+#[derive(Clone, Copy, Default)]
+struct Snapshot {
+    feedback: SkFeedback,
+    score: SkScore,
+    marker: SkMarker,
+    world: SkWorldInfo,
+}
+
+impl Worker {
+    fn snapshot(&self) -> Snapshot {
+        let m = self.session.marker();
+        Snapshot {
+            feedback: self.track.feedback,
+            score: self.track.score,
+            marker: SkMarker {
+                visible: c_int::from(m.visible),
+                can_place: c_int::from(m.can_place),
+                can_return: c_int::from(m.can_return),
+                progress: m.progress,
+            },
+            world: self.world,
+        }
+    }
+
+    /// SanAnskateas addition: hands the engine the host's latest `sk_set_tow`;
+    /// while skitching, the stick x the tow steers with.
+    fn take_tow(&mut self) -> Option<f32> {
+        let tow = self.tow.lock().map(|t| *t).unwrap_or(None);
+        self.session.set_tow(tow);
+        self.session.tow_steer()
+    }
+
+    /// `sk_update`'s work: `dt` seconds of host time in fixed steps.
+    fn update(&mut self, dt: f32) -> Result<Stepped, String> {
+        self.install_built()?;
+        let mut frame = self.transport.poll();
+        if self.filter.load(Ordering::Relaxed) & INPUT_AIMING != 0 {
+            frame.aim_filter();
+        }
+        let controller = frame.controller().map_or(-1, |i| i as c_int);
+        if let Some(steer) = self.take_tow() {
+            frame.skitch_filter(steer);
+        }
+        self.session.collect(frame, dt);
+        self.accumulated = (self.accumulated + dt).min(0.15);
+        let mut steps = 0;
+        // The engine's camera can change the period, so re-read it.
+        while steps < MAX_STEPS && self.accumulated >= self.session.period() {
+            let period = self.session.period();
+            if !(period > 0.) {
+                return Err(format!("the skate engine reported a step period of {period}"));
+            }
+            self.accumulated -= period;
+            self.advance()?;
+            steps += 1;
+        }
+        Ok(Stepped { steps, controller, pose: (steps > 0).then(|| self.session.pose()), snapshot: self.snapshot() })
+    }
+}
+
+/// An update's result, handed back to the host thread.
+struct Stepped {
+    steps: c_int,
+    controller: c_int,
+    pose: Option<Pose>,
+    snapshot: Snapshot,
+}
 
 pub struct SkSession {
     jobs: Option<mpsc::Sender<Job>>,
@@ -484,6 +625,15 @@ pub struct SkSession {
     names: Vec<String>,
     c_names: Vec<CString>,
     state: CString,
+    objects: Option<Arc<objects::Library>>, // sk_objects_load
+    placed: Arc<objects::Placed>,           // sk_objects_set
+    last_host: Option<Arc<Vec<[[f32; 3]; 3]>>>, // the newest world's host triangles, rebuilt with new objects
+    inflight: Option<mpsc::Receiver<Result<Stepped, String>>>, // sk_update_async's step under way
+    unreported: c_int, // steps another call took the results of, not yet counted by an update
+    fresh: Option<Pose>, // a settled step's pose, stored (shown) when the host next asks for the pose
+    snapshot: Snapshot,
+    filter: Arc<AtomicU32>, // sk_set_input_filter, shared with the engine thread
+    tow: Arc<Mutex<Option<Tow>>>, // sk_set_tow, shared with the engine thread
 }
 
 thread_local! {
@@ -616,18 +766,49 @@ fn run(mut worker: Worker, jobs: mpsc::Receiver<Job>) {
 }
 
 impl SkSession {
-    /// Runs `job` on the engine thread and waits for its answer.
+    /// Runs `job` on the engine thread and waits for its answer (after any
+    /// step `sk_update_async` started: its results are taken first).
     fn call<R: Send + 'static>(
-        &self,
+        &mut self,
         job: impl FnOnce(&mut Worker) -> Result<R, String> + Send + 'static,
     ) -> Result<R, String> {
+        // Its steps are counted by the next update: dropped, that update said
+        // 0 steps, the host kept showing the old pose and the next frame
+        // jumped two steps (a hitch at every world queued, 4 a second near
+        // traffic: the user's "jittering", 2026-10-11).
+        self.unreported += self.settle()?;
         let jobs = self.jobs.as_ref().ok_or("the session is closed")?;
         let (reply, answer) = mpsc::sync_channel(1);
         jobs.send(Box::new(move |worker| {
-            let _ = reply.send(job(worker));
+            let result = job(worker);
+            let _ = reply.send((result, worker.snapshot()));
         }))
         .map_err(|_| crashed())?;
-        answer.recv().map_err(|_| crashed())?
+        let (result, snapshot) = answer.recv().map_err(|_| crashed())?;
+        self.snapshot = snapshot;
+        result
+    }
+
+    /// Waits for the step `sk_update_async` started, if any, and keeps its
+    /// results. Returns how many fixed steps it ran.
+    fn settle(&mut self) -> Result<c_int, String> {
+        let Some(answer) = self.inflight.take() else { return Ok(0) };
+        let stepped = answer.recv().map_err(|_| crashed())??;
+        self.keep(stepped)
+    }
+
+    fn keep(&mut self, stepped: Stepped) -> Result<c_int, String> {
+        self.controller = stepped.controller;
+        self.snapshot = stepped.snapshot;
+        // Not shown until the host asks (sk_get_pose): every getter (rig,
+        // board, bones) then gives the pose the host placed its camera by.
+        // Stored here, a call settling a step mid-frame (a world queued after
+        // the host's update) had CJ and the board drawn a step ahead of the
+        // camera that frame (the user's "jittering", 2026-10-11).
+        if let Some(pose) = stepped.pose {
+            self.fresh = Some(pose);
+        }
+        Ok(stepped.steps)
     }
 
     /// Converts a pose to host space and keeps it for the getters.
@@ -737,6 +918,10 @@ unsafe fn create(
         }?;
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (ready, started) = mpsc::sync_channel(1);
+        let filter = Arc::new(AtomicU32::new(0));
+        let worker_filter = filter.clone();
+        let tow = Arc::new(Mutex::new(None));
+        let worker_tow = tow.clone();
         let thread = std::thread::Builder::new()
             .name("skate-engine".into())
             .stack_size(WORKER_STACK)
@@ -745,7 +930,9 @@ unsafe fn create(
                     Session::with_difficulty(&root, tris, rails, [0.; 3], 0., &difficulty)
                 }));
                 match made {
-                    Ok(Ok(session)) => {
+                    Ok(Ok(mut session)) => {
+                        session.set_push_speed(tuned("PUSH_SPEED", PUSH_SPEED));
+                        session.set_push_power(tuned("PUSH_POWER", PUSH_POWER));
                         let _ = ready.send(Ok(()));
                         let transport = ControllerTransport::default();
                         let worker = Worker {
@@ -756,6 +943,8 @@ unsafe fn create(
                             world: SkWorldInfo::default(),
                             track: Tracker::default(),
                             meters_per_unit,
+                            filter: worker_filter,
+                            tow: worker_tow,
                         };
                         run(worker, inbox);
                     }
@@ -785,6 +974,15 @@ unsafe fn create(
                 names: Vec::new(),
                 c_names: Vec::new(),
                 state: CString::default(),
+                objects: None,
+                placed: Arc::default(),
+                last_host: None,
+                inflight: None,
+                unreported: 0,
+                fresh: None,
+                snapshot: Snapshot::default(),
+                filter,
+                tow,
             }),
             Err(e) => {
                 let _ = thread.join();
@@ -854,15 +1052,16 @@ pub unsafe extern "C" fn sk_install_collision(
 pub unsafe extern "C" fn sk_install_world(session: *mut SkSession, triangles: *const f32, triangle_count: u32) -> c_int {
     let done = (|| -> Result<c_int, String> {
         let s = unsafe { handle(session) }?;
-        let host = unsafe { host_triangles(triangles, triangle_count) }?;
+        let host = Arc::new(unsafe { host_triangles(triangles, triangle_count) }?);
+        s.last_host = Some(host.clone());
         let builder = s.call(|w| Ok(w.session.collision_builder()))?;
         s.generation += 1;
-        let (generation, mpu) = (s.generation, s.meters_per_unit);
+        let (generation, mpu, placed) = (s.generation, s.meters_per_unit, s.placed.clone());
         // Built on its own big-stack thread, like everything else Skate runs.
         let built = std::thread::Builder::new()
             .name("skate-world".into())
             .stack_size(WORKER_STACK)
-            .spawn(move || prepare_world(builder, host, mpu, generation))
+            .spawn(move || prepare_world(builder, host, placed, mpu, generation))
             .map_err(|e| format!("could not start the world thread: {e}"))?
             .join()
             .map_err(|_| crashed())??;
@@ -879,25 +1078,96 @@ pub unsafe extern "C" fn sk_install_world(session: *mut SkSession, triangles: *c
 pub unsafe extern "C" fn sk_queue_world(session: *mut SkSession, triangles: *const f32, triangle_count: u32) -> c_int {
     let done = (|| -> Result<c_int, String> {
         let s = unsafe { handle(session) }?;
-        let host = unsafe { host_triangles(triangles, triangle_count) }?;
-        let builder = s.call(|w| Ok(w.session.collision_builder()))?;
-        s.generation += 1;
-        let (generation, mpu) = (s.generation, s.meters_per_unit);
-        let (send, receive) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
-            .name("skate-world".into())
-            .stack_size(WORKER_STACK)
-            .spawn(move || {
-                let built = catch_unwind(AssertUnwindSafe(|| prepare_world(builder, host, mpu, generation)))
-                    .unwrap_or_else(|_| Err(crashed()));
-                let _ = send.send(built); // fails only if a newer request replaced this one
-            })
-            .map_err(|e| format!("could not start the world thread: {e}"))?;
-        s.call(move |w| {
-            w.pending = Some(receive);
-            Ok(())
-        })?;
-        Ok(generation as c_int)
+        let host = Arc::new(unsafe { host_triangles(triangles, triangle_count) }?);
+        s.last_host = Some(host.clone());
+        queue_world(s, host)
+    })();
+    report(done, -1)
+}
+
+/// Starts building a world on a background thread (see `sk_queue_world`).
+fn queue_world(s: &mut SkSession, host: Arc<Vec<[[f32; 3]; 3]>>) -> Result<c_int, String> {
+    let builder = s.call(|w| Ok(w.session.collision_builder()))?;
+    s.generation += 1;
+    let (generation, mpu, placed) = (s.generation, s.meters_per_unit, s.placed.clone());
+    let (send, receive) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("skate-world".into())
+        .stack_size(WORKER_STACK)
+        .spawn(move || {
+            let built = catch_unwind(AssertUnwindSafe(|| prepare_world(builder, host, placed, mpu, generation)))
+                .unwrap_or_else(|_| Err(crashed()));
+            let _ = send.send(built); // fails only if a newer request replaced this one
+        })
+        .map_err(|e| format!("could not start the world thread: {e}"))?;
+    s.call(move |w| {
+        w.pending = Some(receive);
+        Ok(())
+    })?;
+    Ok(generation as c_int)
+}
+
+/// Loads the object dropper's objects from `dir` (Setup's skate-objects
+/// folder). Returns how many kinds there are (their order is objects.txt's,
+/// the `kind` of `SkObject`), or -1.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_objects_load(session: *mut SkSession, dir: *const c_char) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        let library = objects::Library::load(&unsafe { path(dir) }?)?;
+        let kinds = library.kinds.len() as c_int;
+        s.objects = Some(Arc::new(library));
+        Ok(kinds)
+    })();
+    report(done, -1)
+}
+
+/// One kind's collision triangles in model space (host axes and units, the
+/// space `SkObject::transform` moves), 9 floats each, wound like the host
+/// triangles `sk_install_world` takes. Writes at most `max` and returns how
+/// many there are (call with `max` 0 to size `out`), or -1.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_objects_triangles(session: *mut SkSession, kind: u32, out: *mut f32, max: u32) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        let library = s.objects.as_ref().ok_or("no objects loaded (sk_objects_load)")?;
+        let kind = library.kinds.get(kind as usize).ok_or("no such kind")?;
+        let n = kind.triangles.len().min(max as usize);
+        if n > 0 {
+            if out.is_null() {
+                return Err("out is null".into());
+            }
+            let out = unsafe { std::slice::from_raw_parts_mut(out, n * 9) };
+            for (t, o) in kind.triangles.iter().zip(out.chunks_exact_mut(9)) {
+                for (k, p) in t.points.iter().enumerate() {
+                    o[k * 3..k * 3 + 3].copy_from_slice(&from_skate(Vec3::from_array(*p), s.meters_per_unit).to_array());
+                }
+            }
+        }
+        Ok(kind.triangles.len() as c_int)
+    })();
+    report(done, -1)
+}
+
+/// Replaces the placed objects with `objects` (0 clears them) and rebuilds
+/// the current world with them on a background thread, like
+/// `sk_queue_world`. Returns that world's generation (0 before any world was
+/// built: the next one has them), or -1 (nothing changes then).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_objects_set(session: *mut SkSession, objects: *const objects::SkObject, count: u32) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        let list = unsafe { slice(objects, count as usize) }?;
+        let placed = match (&s.objects, list.is_empty()) {
+            (_, true) => objects::Placed::default(),
+            (Some(library), false) => objects::Placed::new(library, list, s.meters_per_unit)?,
+            (None, false) => return Err("no objects loaded (sk_objects_load)".into()),
+        };
+        s.placed = Arc::new(placed);
+        match s.last_host.clone() {
+            Some(host) => queue_world(s, host),
+            None => Ok(0),
+        }
     })();
     report(done, -1)
 }
@@ -910,7 +1180,7 @@ pub unsafe extern "C" fn sk_world_info(session: *mut SkSession, out: *mut SkWorl
     let done = (|| -> Result<c_int, String> {
         let s = unsafe { handle(session) }?;
         let out = unsafe { out.as_mut() }.ok_or("out is null")?;
-        *out = s.call(|w| Ok(w.world))?;
+        *out = s.snapshot.world; // as of the last step or call
         Ok(0)
     })();
     report(done, -1)
@@ -1658,6 +1928,66 @@ pub unsafe extern "C" fn sk_board_pose(session: *mut SkSession, out: *mut f32, m
     report(done, -1)
 }
 
+/// Replays (SanAnskateas): the board's joints where the skater holds it now,
+/// 16 floats each (column-major, host world space: a joint's matrix takes the
+/// board's bind-pose vertices straight to where `sk_board_pose` puts them).
+/// Writes up to `max` joints; returns how many there are (a few).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_board_joints(session: *mut SkSession, out: *mut f32, max: u32) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        let board = s.board.as_ref().ok_or("call sk_board_mesh first")?;
+        let pose = s.pose.as_ref().ok_or("no pose yet: call sk_activate first")?;
+        let world = Mat4::from_cols_array(&pose.root) * s.board_shift * Mat4::from_scale(Vec3::splat(1.0 / s.meters_per_unit)) * basis();
+        let n = board.joints.len().min(max as usize);
+        if n > 0 && out.is_null() {
+            return Err("out is null".into());
+        }
+        let out = unsafe { std::slice::from_raw_parts_mut(out, n * 16) };
+        for ((name, to_joint), dst) in board.joints.iter().zip(out.chunks_exact_mut(16)) {
+            let m = match s.names.iter().position(|b| b == name).and_then(|k| s.bones.get(k)) {
+                Some(bone) => world * Mat4::from_cols_array(bone) * *to_joint,
+                None => Mat4::IDENTITY, // a joint no vertex uses (see board_points)
+            };
+            dst.copy_from_slice(&m.to_cols_array());
+        }
+        Ok(board.joints.len() as c_int)
+    })();
+    report(done, -1)
+}
+
+/// Replays: the board posed by joints as `sk_board_joints` wrote them
+/// (`count` of them), into `out` as `sk_board_pose` does. Returns the vertex count.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_board_pose_joints(session: *mut SkSession, joints: *const f32, count: u32, out: *mut f32, max_vertices: u32) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        let board = s.board.as_ref().ok_or("call sk_board_mesh first")?;
+        if count as usize != board.joints.len() {
+            return Err(format!("{count} joints given; the board has {}", board.joints.len()));
+        }
+        let joints: Vec<Mat4> = unsafe { slice(joints, count as usize * 16) }?.chunks_exact(16).map(Mat4::from_cols_slice).collect();
+        let n = board.vertices.len();
+        if (max_vertices as usize) < n || out.is_null() {
+            return Err(format!("out holds {max_vertices} vertices; the board has {n}"));
+        }
+        let out = unsafe { std::slice::from_raw_parts_mut(out, n * 6) };
+        for (v, dst) in board.vertices.iter().zip(out.chunks_exact_mut(6)) {
+            let (mut p, mut normal) = (Vec3::ZERO, Vec3::ZERO);
+            for (&j, &w) in v.joints.iter().zip(&v.weights) {
+                if w != 0.0 {
+                    p += joints[j].transform_point3(Vec3::from_array(v.position)) * w;
+                    normal += joints[j].transform_vector3(Vec3::from_array(v.normal)) * w;
+                }
+            }
+            let normal = normal.normalize_or_zero();
+            dst.copy_from_slice(&[p.x, p.y, p.z, normal.x, normal.y, normal.z]);
+        }
+        Ok(n as c_int)
+    })();
+    report(done, -1)
+}
+
 /// What the last `sk_rig_pose` did with each arm, 6 floats per arm (see
 /// the arm solver): copies up to `count` floats and returns how many there are.
 #[unsafe(no_mangle)]
@@ -1688,6 +2018,7 @@ pub unsafe extern "C" fn sk_activate(session: *mut SkSession, position: *const f
             w.track.reset_state(&w.session);
             Ok(pose)
         })?;
+        s.fresh = None; // an older step's pose, from before the teleport
         s.store(pose)?;
         Ok(0)
     })();
@@ -1758,29 +2089,32 @@ pub unsafe extern "C" fn sk_update(session: *mut SkSession, dt: f32) -> c_int {
     let done = (|| -> Result<c_int, String> {
         let s = unsafe { handle(session) }?;
         let dt = if dt.is_finite() { dt.clamp(0., 0.1) } else { 0. };
-        let (steps, controller, pose) = s.call(move |w| {
-            w.install_built()?;
-            let frame = w.transport.poll();
-            let controller = frame.controller().map_or(-1, |i| i as c_int);
-            w.session.collect(frame, dt);
-            w.accumulated = (w.accumulated + dt).min(0.15);
-            let mut steps = 0;
-            // The engine's camera can change the period, so re-read it.
-            while steps < MAX_STEPS && w.accumulated >= w.session.period() {
-                let period = w.session.period();
-                if !(period > 0.) {
-                    return Err(format!("the skate engine reported a step period of {period}"));
-                }
-                w.accumulated -= period;
-                w.advance()?;
-                steps += 1;
-            }
-            Ok((steps, controller, (steps > 0).then(|| w.session.pose())))
-        })?;
-        s.controller = controller;
-        if let Some(pose) = pose {
-            s.store(pose)?;
-        }
+        let stepped = s.call(move |w| w.update(dt))?;
+        let steps = s.keep(stepped)?;
+        Ok(steps + std::mem::take(&mut s.unreported))
+    })();
+    report(done, -1)
+}
+
+/// `sk_update` without waiting for it: takes the results of the update the
+/// last call started (waiting for it only if it hasn't finished), then
+/// starts the next one on the engine thread and returns. The host's frame
+/// and the engine's steps run side by side; the pose, feedback and score it
+/// reads are one host frame old. Returns the steps the finished update ran
+/// (0 on the first call). Any other call first takes the update under way.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_update_async(session: *mut SkSession, dt: f32) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        let dt = if dt.is_finite() { dt.clamp(0., 0.1) } else { 0. };
+        let steps = s.settle()? + std::mem::take(&mut s.unreported);
+        let jobs = s.jobs.as_ref().ok_or("the session is closed")?;
+        let (reply, answer) = mpsc::sync_channel(1);
+        jobs.send(Box::new(move |w| {
+            let _ = reply.send(w.update(dt));
+        }))
+        .map_err(|_| crashed())?;
+        s.inflight = Some(answer);
         Ok(steps)
     })();
     report(done, -1)
@@ -1795,12 +2129,18 @@ pub unsafe extern "C" fn sk_step(session: *mut SkSession, controls: *const SkCon
         let c = *unsafe { controls.as_ref() }.ok_or("controls is null")?;
         let pose = s.call(move |w| {
             w.install_built()?;
-            let input = Controls { buttons: c.buttons, triggers: c.triggers, left: c.left, right: c.right };
+            let mut input = Controls { buttons: c.buttons, triggers: c.triggers, left: c.left, right: c.right };
+            if let Some(steer) = w.take_tow() {
+                input.left[0] = (steer.clamp(-1., 1.) * 32767.) as i16;
+                input.left[1] = 0;
+                input.buttons &= !(0x0200 | 0x1000 | 0x2000); // as InputFrame::skitch_filter: RB, A, B
+            }
             w.session.collect_marker_time(1. / 60.); // one fixed step of the marker's hold timer
             w.session.tick(input)?;
             w.track.tick(&mut w.session, w.meters_per_unit);
             Ok(w.session.pose())
         })?;
+        s.fresh = None; // older than this step
         s.store(pose)?;
         Ok(1)
     })();
@@ -1835,6 +2175,22 @@ pub unsafe extern "C" fn sk_set_camera(session: *mut SkSession, low: c_int) -> c
     report(done, -1)
 }
 
+/// Skate 3's stance (SanAnskateas): nonzero goofy (right foot forward), zero
+/// regular (left foot forward). Call while not skating (Skate 3 only changes
+/// it in its profile); it lasts until changed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_set_stance(session: *mut SkSession, goofy: c_int) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        s.call(move |w| {
+            w.session.set_stance(goofy != 0);
+            Ok(())
+        })?;
+        Ok(0)
+    })();
+    report(done, -1)
+}
+
 /// Skate 3's truck tightness: 0 loosest to 1 tightest (Skate 3's own default
 /// is 0.7). Applies on the next engine step.
 #[unsafe(no_mangle)]
@@ -1848,6 +2204,61 @@ pub unsafe extern "C" fn sk_set_trucks(session: *mut SkSession, tightness: f32) 
             w.session.set_truck_tightness(tightness.clamp(0.0, 1.0));
             Ok(())
         })?;
+        Ok(0)
+    })();
+    report(done, -1)
+}
+
+/// Pad input the host takes for itself, from the next update that reads the
+/// pad (`sk_update`, `sk_update_async`). Flags: 1 = aiming a gun: Skate
+/// doesn't see RB, LB or the right stick, and RT works as RB (the plant).
+/// 0 gives everything back. Doesn't wait for a step under way.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_set_input_filter(session: *mut SkSession, flags: u32) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        s.filter.store(flags, Ordering::Relaxed);
+        Ok(0)
+    })();
+    report(done, -1)
+}
+
+/// Skitching: holds the skater onto a moving vehicle (SanAnskateas). Each
+/// engine step pulls the board toward `velocity` (host units/s) plus `gain`
+/// (1/s) x its distance from `target` (host space; horizontal only), by at
+/// most `max_accel` (host units/s^2: the grip), the skater with it, and
+/// steers the board along `heading` (host direction). Call each host frame
+/// while held (it isn't waited on); `target` null lets go.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_set_tow(
+    session: *mut SkSession,
+    target: *const f32,
+    velocity: *const f32,
+    heading: *const f32,
+    gain: f32,
+    max_accel: f32,
+) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        let tow = if target.is_null() {
+            None
+        } else {
+            let mpu = s.meters_per_unit;
+            let p = Vec3::from_slice(unsafe { slice(target, 3) }?);
+            let v = Vec3::from_slice(unsafe { slice(velocity, 3) }?);
+            let h = Vec3::from_slice(unsafe { slice(heading, 3) }?);
+            if !(p.is_finite() && v.is_finite() && h.is_finite() && gain.is_finite() && max_accel.is_finite()) {
+                return Err("tow target, velocity, heading, gain or grip is not finite".into());
+            }
+            Some(Tow {
+                target: to_skate(p, mpu).to_array(),
+                velocity: to_skate(v, mpu).to_array(),
+                heading: to_skate(h, 1.0).normalize_or_zero().to_array(),
+                gain,
+                max_accel: max_accel * mpu,
+            })
+        };
+        *s.tow.lock().map_err(|_| "the tow lock was poisoned")? = tow;
         Ok(0)
     })();
     report(done, -1)
@@ -1878,6 +2289,76 @@ pub unsafe extern "C" fn sk_period(session: *mut SkSession) -> f32 {
     report(done, -1.)
 }
 
+/// Replays (SanAnskateas, user 2026-10-12: Skate 3's replay editor, 30 s):
+/// the engine keeps its camera's view of the last 30 s of ticks. The first
+/// recorded tick and how many (SkPose.tick numbers the same ticks).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_replay_span(session: *mut SkSession, first_tick: *mut u64, ticks: *mut u32) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        let (first, n) = s.call(|w| Ok(w.session.replay_span()))?;
+        if let Some(out) = unsafe { first_tick.as_mut() } {
+            *out = first;
+        }
+        if let Some(out) = unsafe { ticks.as_mut() } {
+            *out = n as u32;
+        }
+        Ok(0)
+    })();
+    report(done, -1)
+}
+
+/// The camera of every recorded tick, oldest first, filmed by `camera`: 0
+/// the gameplay camera as it was, 1-4 Skate 3's replay cameras
+/// (replay01..04_cameragraph: left, top, right, reverse ground shots with
+/// their air and wipeout shots) run over the recording. Writes up to `max`;
+/// returns how many there are, or -1. Cameras 1-4 take tens of ms: call it
+/// when a replay opens or its camera changes, not every frame.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_replay_cameras(session: *mut SkSession, camera: c_int, out: *mut SkReplayCamera, max: u32) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        if camera < 0 {
+            return Err("camera must be 0-4".into());
+        }
+        let frames = s.call(move |w| w.session.replay_cameras(camera as u32))?;
+        let n = frames.len().min(max as usize);
+        if n > 0 {
+            if out.is_null() {
+                return Err("out is null".into());
+            }
+            let mpu = s.meters_per_unit;
+            let b = basis();
+            let out = unsafe { std::slice::from_raw_parts_mut(out, n) };
+            for (o, f) in out.iter_mut().zip(&frames) {
+                *o = SkReplayCamera {
+                    tick: f.tick,
+                    position: from_skate(Vec3::from_array(f.position), mpu).to_array(),
+                    forward: b.transform_vector3(Vec3::from_array(f.basis[2])).normalize().to_array(),
+                    up: b.transform_vector3(Vec3::from_array(f.basis[1])).normalize().to_array(),
+                    fov: f.fov_degrees,
+                };
+            }
+        }
+        Ok(frames.len() as c_int)
+    })();
+    report(done, -1)
+}
+
+/// Forgets the replay recording (the skater was put somewhere else).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_replay_clear(session: *mut SkSession) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        s.call(|w| {
+            w.session.replay_clear();
+            Ok(())
+        })?;
+        Ok(0)
+    })();
+    report(done, -1)
+}
+
 /// Tells the Skate camera the host window's width / height.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sk_set_aspect_ratio(session: *mut SkSession, aspect_ratio: f32) -> c_int {
@@ -1898,6 +2379,9 @@ pub unsafe extern "C" fn sk_get_pose(session: *mut SkSession, out: *mut SkPose) 
     let done = (|| -> Result<c_int, String> {
         let s = unsafe { handle(session) }?;
         let out = unsafe { out.as_mut() }.ok_or("out is null")?;
+        if let Some(pose) = s.fresh.take() {
+            s.store(pose)?;
+        }
         *out = s.pose.ok_or("no pose yet: call sk_activate first")?;
         Ok(0)
     })();
@@ -1960,7 +2444,7 @@ pub unsafe extern "C" fn sk_feedback(session: *mut SkSession, out: *mut SkFeedba
     let done = (|| -> Result<c_int, String> {
         let s = unsafe { handle(session) }?;
         let out = unsafe { out.as_mut() }.ok_or("out is null")?;
-        *out = s.call(|w| Ok(w.track.feedback))?;
+        *out = s.snapshot.feedback;
         Ok(0)
     })();
     report(done, -1)
@@ -1972,7 +2456,7 @@ pub unsafe extern "C" fn sk_score(session: *mut SkSession, out: *mut SkScore) ->
     let done = (|| -> Result<c_int, String> {
         let s = unsafe { handle(session) }?;
         let out = unsafe { out.as_mut() }.ok_or("out is null")?;
-        *out = s.call(|w| Ok(w.track.score))?;
+        *out = s.snapshot.score;
         Ok(0)
     })();
     report(done, -1)
@@ -1984,15 +2468,7 @@ pub unsafe extern "C" fn sk_marker(session: *mut SkSession, out: *mut SkMarker) 
     let done = (|| -> Result<c_int, String> {
         let s = unsafe { handle(session) }?;
         let out = unsafe { out.as_mut() }.ok_or("out is null")?;
-        *out = s.call(|w| {
-            let m = w.session.marker();
-            Ok(SkMarker {
-                visible: c_int::from(m.visible),
-                can_place: c_int::from(m.can_place),
-                can_return: c_int::from(m.can_return),
-                progress: m.progress,
-            })
-        })?;
+        *out = s.snapshot.marker;
         Ok(0)
     })();
     report(done, -1)
@@ -2002,4 +2478,22 @@ pub unsafe extern "C" fn sk_marker(session: *mut SkSession, out: *mut SkMarker) 
 #[unsafe(no_mangle)]
 pub extern "C" fn sk_last_error() -> *const c_char {
     LAST_ERROR.with(|last| last.borrow().as_ptr())
+}
+
+/// The engine's next diagnostic note (skate-core `notes`: e.g. a guard
+/// caught a NaN skeleton frame, and which input was bad), copied into `out`
+/// (NUL-terminated, cut to `max` bytes). Returns its length, 0 when none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_take_note(out: *mut c_char, max: u32) -> c_int {
+    if out.is_null() || max == 0 {
+        return 0;
+    }
+    let Some(note) = skate_core::notes::take() else { return 0 };
+    let bytes = note.as_bytes();
+    let n = bytes.len().min(max as usize - 1);
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, n);
+        *out.add(n) = 0;
+    }
+    n as c_int
 }

@@ -623,7 +623,15 @@ impl Runtime {
                         })
                     })
                     .sum::<f32>()
-                + self.air_metrics.iter().sum::<f32>())
+                // SanAnskateas addition: the live estimate leaves out
+                // air_total_height_gain (metric 131, index 2): it follows the
+                // height above takeoff right now, so it swelled the shown
+                // points at every jump's top and was ~0 by touchdown (user
+                // 2026-10-10: the score "resets to a lower number" on
+                // landing; flat kickflip shown 100 -> 136 at the top -> 110
+                // landed). It is still awarded at landing, from the final
+                // height, as before. Display only.
+                + self.air_metrics.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, m)| m).sum::<f32>())
                 * self.session.combo.multiplier;
         }
         if self.session.line.expired || f.teleported || bailout {

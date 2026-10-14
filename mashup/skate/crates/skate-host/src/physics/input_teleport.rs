@@ -84,6 +84,13 @@ impl Callbacks<'_, '_> {
         //ResetSystems82DB92D0 preserves Reckoning filter histories. Seed the
         //fresh deck heading and recompute its actual Ground transform.
         self.riding.reckoning.reset();
+        // SanAnskateas addition: frames left NaN by an engine error start
+        // again, or the in-place recovery failed on them ("non-finite
+        // reckoning_up", user 2026-10-09).
+        if !self.riding.reckoning_frames.finite() {
+            self.riding.reckoning_frames = skate_core::riding::reckoning_frames::ReckoningFrames::new();
+            skate_core::notes::note("reckoning frames held NaN: started again".into());
+        }
         self.riding.update_ground_reckoning(
             board,
             crate::physics::riding_outputs::RidingPoseInputs {

@@ -1,0 +1,97 @@
+# Object dropper, step 3, in-game checks the first run couldn't make:
+# riding a kicker (log "Ground: texture skate_wood..."), grinding a dropped
+# flat rail (log "Sound: grind (metal)"; three ollie timings), traffic bumps
+# on (the car must stop at the Jersey barrier: no "Car hit"), the
+# see-through grates (staircase, skatepark bench), night lighting, and an
+# engine restart with objects placed (log: Dropper re-sent, world rails).
+# Kinds: 4 large kicker, 18 flat rail (low), 33 staircase, 38 skatepark
+# bench, 41 Jersey barrier.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 60
+drop 4 14 0 180 0 0          # large kicker, its slope towards him
+idle 30
+pad 25 A
+idle 10
+pad 25 A
+idle 10
+pad 25 A
+idle 50
+shoot kick-1 angles=60,240 dist=5 target=0.8
+idle 15
+shoot kick-2 angles=60,240 dist=5 target=0.8
+idle 15
+shoot kick-3 angles=60,240 dist=6 target=0.8
+idle 90
+respawn 1990 -2494 13.6 90   # grind 1: ollie after 20 steps
+idle 30
+drop 18 16 0 0 0 0           # flat rail along his path, 11.5-20.5 m ahead
+idle 30
+pad 25 A
+idle 10
+pad 25 A
+idle 20
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 25
+shoot grind-1 angles=60,240 dist=5 target=0.8
+idle 100
+respawn 1930 -2494 13.6 90   # grind 2: after 35
+idle 30
+drop 18 16 0 0 0 0
+idle 30
+pad 25 A
+idle 10
+pad 25 A
+idle 35
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 25
+shoot grind-2 angles=60,240 dist=5 target=0.8
+idle 100
+respawn 1870 -2494 13.6 90   # grind 3: after 50
+idle 30
+drop 18 16 0 0 0 0
+idle 30
+pad 25 A
+idle 10
+pad 25 A
+idle 50
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 25
+shoot grind-3 angles=60,240 dist=5 target=0.8
+idle 100
+respawn 1800 -2494 13.6 90   # traffic bumps on: the car stops at the barrier
+idle 30
+option 3 1
+drop 41 7 0 0 0 0
+idle 60
+car 400 16 0 6
+idle 120
+shoot bumps-on angles=60,240 dist=7 target=1
+idle 60
+option 3 0
+unskate
+wait 30
+place 1750 -2494 ground 90
+wait 30
+drop 33 4 3 0 0 0            # staircase (see-through grate steps), ahead left
+drop 38 4 -3 0 0 0           # skatepark bench (see-through seat), ahead right
+wait 30
+shoot grates angles=150,210 dist=6 height=1.5 target=0.8
+clock 0 0
+wait 60
+screen dropper-night
+shoot night angles=150,210 dist=6 height=1.5 target=0.8
+clock 12 0
+wait 30
+restart                       # Ctrl + J with objects placed
+skate
+idle 90
+screen dropper-after-restart
+quit

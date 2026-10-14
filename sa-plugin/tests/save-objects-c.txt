@@ -1,0 +1,8 @@
+# SAVE PLACED OBJECTS, part C: slot 6, GTA's save made with our objects left
+# in its world (as every save was before 2026-10-13). A fresh game: our models
+# don't exist yet when GTA rebuilds its objects.
+load 6
+wait 120
+droplog
+screen loaded-raw
+quit

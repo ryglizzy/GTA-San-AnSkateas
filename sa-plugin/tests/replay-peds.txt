@@ -1,0 +1,64 @@
+﻿# Peds in replays (user 2026-10-12, option B part 2). Three peds appear
+# ahead ~1 s in, he locks on one on his right and fires the M4 until it
+# falls, then a car is made ahead late in the recording. The replay is
+# photographed with the game camera: before the peds were made (none shown),
+# standing, being shot, fallen, then just before and after the car came
+# (hidden, then there); finally closed (everything as it was live).
+# Log: "Replay opened: ... N cars, N peds", "Test: ped ... health".
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 31 500                # M4
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 60
+ped 7 -7 -2.5
+ped 7 -9 3
+ped 7 -12 0
+wait 30
+idle 90
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 20
+aimhold RB LB
+idle 60
+aimhold none
+idle 30
+pedlog
+car 400 -10 5 0               # a car made late: hidden before it was there
+idle 60
+screen live-end
+replay open
+wait 10
+replay seek 0.5
+wait 5
+screen r1-before-the-peds
+pedlog
+replay seek 2.0
+wait 5
+screen r2-peds-standing
+pedlog
+replay seek 3.3
+wait 5
+screen r3-being-shot
+pedlog
+replay seek 4.2
+wait 5
+screen r4-fallen
+pedlog
+replay seek -1.2
+wait 5
+screen r5-before-the-car
+pedlog
+replay seek -0.2
+wait 5
+screen r6-car-there
+pedlog
+replay close
+wait 10
+screen live-after-close
+pedlog
+quit

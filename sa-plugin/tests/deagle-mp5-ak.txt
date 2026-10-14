@@ -1,0 +1,169 @@
+# Desert Eagle, MP5, AK-47 (user 2026-10-11). Desert Eagle: upright, its own
+# hand-over (after the pistol's), GTA's fire animation as the kick after each
+# shot (recoil photos right after a shot, both hands), the model's flash
+# part as the muzzle (screens while firing), GTA's reload. MP5 and AK: held
+# as the M4 (stock in the grip hand's shoulder, front hand on the
+# handguard), GTA's reloads; the M4 photographed the same way to compare.
+# Both sides of him for every gun. Ends with GTA's own Desert Eagle fire
+# pose held (reference photo + the key frame check).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 24 300
+weapon 29 900
+weapon 30 900
+weapon 31 900
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 150
+ped 7 14 -3
+ped 7 -3 11
+wait 30
+env SK_ARM_TRACE 1
+# ---------------- Desert Eagle
+weapon 24 300
+idle 60
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 80
+shoot d-deagle-right angles=0,45,315,90 dist=2.0 height=0.4 target=1.2
+aimhold RB LB
+idle 1
+aimhold RB
+idle 3
+shoot d-recoil-r1 angles=0,90 dist=1.8 height=0.4 target=1.3
+idle 4
+shoot d-recoil-r2 angles=0,90 dist=1.8 height=0.4 target=1.3
+idle 6
+shoot d-recoil-r3 angles=0,90 dist=1.8 height=0.4 target=1.3
+idle 12
+shoot d-recoil-r4 angles=0,90 dist=1.8 height=0.4 target=1.3
+idle 40
+aimhold RB LB
+idle 2
+screen d-flash1
+idle 2
+screen d-flash2
+idle 2
+screen d-flash3
+idle 2
+screen d-flash4
+idle 40
+aimhold none
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 14
+shoot d-handover angles=0,90 dist=1.8 height=0.4 target=1.2
+idle 70
+shoot d-deagle-left angles=0,45,315,270 dist=2.0 height=0.4 target=1.2
+aimhold RB LB
+idle 1
+aimhold RB
+idle 3
+shoot d-recoil-l1 angles=0,270 dist=1.8 height=0.4 target=1.3
+idle 4
+shoot d-recoil-l2 angles=0,270 dist=1.8 height=0.4 target=1.3
+idle 6
+shoot d-recoil-l3 angles=0,270 dist=1.8 height=0.4 target=1.3
+idle 40
+env SK_TEST_CLIP 1
+aimhold RB LB
+idle 2
+aimhold RB
+idle 12
+shoot d-reload1 angles=0,270 dist=1.8 height=0.4 target=1.2
+idle 15
+shoot d-reload2 angles=0,270 dist=1.8 height=0.4 target=1.2
+idle 15
+shoot d-reload3 angles=0,270 dist=1.8 height=0.4 target=1.2
+env SK_TEST_CLIP 0
+idle 60
+aimhold none
+idle 60
+# ---------------- M4 (to compare), MP5, AK-47: carry, both sides, reload
+ped 7 14 -3
+ped 7 -3 11
+weapon 31 900
+idle 80
+shoot m-m4-carry angles=0,90,240,300 dist=1.8 height=0.5 target=1.1
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 80
+shoot m-m4-right angles=0,60,120,240,300 dist=2.0 height=0.4 target=1.2
+aimhold none
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+shoot m-m4-left angles=0,60,120,240,300 dist=2.0 height=0.4 target=1.2
+aimhold none
+idle 60
+ped 7 14 -3
+ped 7 -3 11
+weapon 29 900
+idle 80
+shoot p-mp5-carry angles=0,90,240,300 dist=1.8 height=0.5 target=1.1
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 80
+shoot p-mp5-right angles=0,60,120,240,300 dist=2.0 height=0.4 target=1.2
+aimhold RB LB
+idle 30
+aimhold none
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+shoot p-mp5-left angles=0,60,120,240,300 dist=2.0 height=0.4 target=1.2
+env SK_TEST_CLIP 1
+aimhold RB LB
+idle 2
+aimhold RB
+idle 15
+shoot p-mp5-reload1 angles=0,270 dist=1.8 height=0.4 target=1.2
+idle 20
+shoot p-mp5-reload2 angles=0,270 dist=1.8 height=0.4 target=1.2
+env SK_TEST_CLIP 0
+idle 60
+aimhold none
+idle 60
+ped 7 14 -3
+ped 7 -3 11
+weapon 30 900
+idle 80
+shoot k-ak-carry angles=0,90,240,300 dist=1.8 height=0.5 target=1.1
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 80
+shoot k-ak-right angles=0,60,120,240,300 dist=2.0 height=0.4 target=1.2
+aimhold RB LB
+idle 30
+aimhold none
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+shoot k-ak-left angles=0,60,120,240,300 dist=2.0 height=0.4 target=1.2
+env SK_TEST_CLIP 1
+aimhold RB LB
+idle 2
+aimhold RB
+idle 20
+shoot k-ak-reload1 angles=0,270 dist=1.8 height=0.4 target=1.2
+idle 25
+shoot k-ak-reload2 angles=0,270 dist=1.8 height=0.4 target=1.2
+env SK_TEST_CLIP 0
+idle 60
+aimhold none
+idle 60
+# ---------------- GTA's own Desert Eagle fire pose (poor skill group 12), held to the end
+weapon 24 300
+idle 60
+gtaanim 12 224 0.35
+idle 30
+shoot z-gta-python-fire angles=0,90 dist=2.0 height=0.4 target=1.2
+quit

@@ -1,0 +1,54 @@
+# Object dropper menu (LB + X, skate mode only) with button icons: the help
+# box and LB hint in Xbox and PlayStation looks, the build camera, stacking
+# (a rail's preview resting on a dropped manual pad), rotating (BACK: tilt,
+# RB twice), collision off (L3: the rail sinks into the pad) and back on.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+option 4 1                   # Xbox icons
+skate
+idle 20
+screen toast-xbox
+idle 40
+dropkey LB
+screen hint-xbox
+wait 60
+dropkey LB X
+wait 30                      # the build camera fades in
+screen open-xbox
+dropkey RIGHT
+dropkey RIGHT                # Ledges: manual pad
+dropkey A
+wait 10
+dropkey LEFT                 # Rails: fancy flat rail, same spot
+wait 20
+screen stacked
+dropkey BACK                 # rotate about: tilt
+dropkey RB
+dropkey RB
+wait 10
+screen tilted
+dropkey L3                   # collision off
+wait 10
+screen collision-off
+dropkey L3
+dropkey B
+idle 30
+screen closed-xbox
+option 4 2                   # PlayStation icons
+unskate
+wait 30
+skate
+idle 20
+screen toast-ps
+idle 30
+dropkey LB
+screen hint-ps
+wait 60
+dropkey LB X
+wait 30
+screen open-ps
+dropkey B
+quit

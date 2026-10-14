@@ -3,9 +3,13 @@
 use super::{
     skeleton_animation_record::{AnimationPartTransform as Transform, IDENTITY, compose_affine},
     skeleton_board_frames::SkeletonBoardFrames,
-    skeleton_root::{SkeletonRootFrames, inverse_rigid, orthonormalize},
+    skeleton_root::{
+        AIR_TRIPS, PLANT_TRIPS, SkeletonRootFrames, frame_state, inverse_rigid, is_finite_frame, note_trip, orthonormalize,
+        vector_state,
+    },
 };
 use crate::trigonometry;
+use std::sync::atomic::Ordering;
 
 /// 82B985E8 publishes the one-frame request and retained frame count;
 /// 82BDE920 loads that count with lwz before unsigned-to-floating conversion.
@@ -83,7 +87,18 @@ pub fn update_known_air_roots(
     // KnownAir after an ollie). Keep the last good frame, moved to the target,
     // and take the heading again next update.
     let finite = |m: &Transform| m.iter().flatten().all(|v| v.is_finite());
-    if !finite(&roots.animation_to_world) || !finite(&roots.world_to_animation) {
+    if finite(&roots.animation_to_world) && finite(&roots.world_to_animation) {
+        AIR_TRIPS.store(0, Ordering::Relaxed);
+    } else {
+        note_trip(&AIR_TRIPS, || {
+            format!(
+                "skeleton root NaN caught (known air): reckoning {}, heading {}, target COM {}, animation COM {}",
+                frame_state(reckoning),
+                frame_state(&roots.heading_alignment),
+                vector_state(target_com),
+                vector_state(animation_com),
+            )
+        });
         roots.heading_alignment = IDENTITY;
         roots.initialize_heading = true;
         let mut keep = if finite(&previous.0) { previous.0 } else { IDENTITY };
@@ -132,6 +147,7 @@ pub fn update_plant_roots(
     world_anchor: [f32; 4],
     animation_anchor: [f32; 4],
 ) {
+    let previous = roots.animation_to_world; // SanAnskateas addition (the guard below)
     let mut world = compose_affine(reckoning, &roots.heading_alignment);
     world[3] = std::array::from_fn(|i| {
         let x = world[0][i] * animation_anchor[0];
@@ -140,4 +156,34 @@ pub fn update_plant_roots(
     });
     roots.animation_to_world = orthonormalize(world);
     roots.world_to_animation = inverse_rigid(&roots.animation_to_world);
+    // SanAnskateas addition: as in update_known_air_roots: keep the last good
+    // frame, placed on the anchor, and note which input was bad.
+    if is_finite_frame(&roots.animation_to_world) && is_finite_frame(&roots.world_to_animation) {
+        PLANT_TRIPS.store(0, Ordering::Relaxed);
+        return;
+    }
+    note_trip(&PLANT_TRIPS, || {
+        format!(
+            "skeleton root NaN caught (plant): reckoning {}, heading {}, world anchor {}, animation anchor {}",
+            frame_state(reckoning),
+            frame_state(&roots.heading_alignment),
+            vector_state(world_anchor),
+            vector_state(animation_anchor),
+        )
+    });
+    let mut keep = if is_finite_frame(&previous) { previous } else { IDENTITY };
+    keep[3] = std::array::from_fn(|i| {
+        let x = keep[0][i] * animation_anchor[0];
+        let y = keep[1][i].mul_add(animation_anchor[1], x);
+        world_anchor[i] - keep[2][i].mul_add(animation_anchor[2], y)
+    });
+    keep[3][3] = 0.0;
+    if !is_finite_frame(&keep) {
+        keep = if is_finite_frame(&previous) { previous } else { IDENTITY };
+    }
+    if !is_finite_frame(&roots.heading_alignment) {
+        roots.heading_alignment = IDENTITY;
+    }
+    roots.animation_to_world = keep;
+    roots.world_to_animation = inverse_rigid(&keep);
 }

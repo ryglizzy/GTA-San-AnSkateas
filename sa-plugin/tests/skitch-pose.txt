@@ -1,0 +1,126 @@
+# Skitching pose and weapons (user 2026-10-13): the LEADING hand holds the
+# car (goofy: the right; the left went through his body), knees bent more,
+# shoulders further forward, head looking ahead; a two-handed gun is put
+# away for the nearest one-handed one at the grab, the D-pad skips two-handed
+# guns while holding (grenades allowed), any gun goes to the free hand;
+# then one-handed guns aimed and fired while towed. Log: "Skitch:", "Aim:
+# switched to", "Aim: weapon N to the ... hand", "Skitch arm:" (SK_ARM_TRACE).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 300                # pistol
+weapon 32 300                # Tec-9
+weapon 16 10                 # grenades
+weapon 31 300                # M4, held
+option 6 1                   # goofy
+skate
+idle 30
+respawn 2000 -2494 13.6 90
+idle 40
+towcar 405 4.2 0             # a Sentinel, its back ~1.9 m ahead
+ped 7 8 9
+ped 7 8 -9
+wait 60
+idle 20
+env SK_ARM_TRACE 1
+aimhold ls=0,1
+idle 40                      # grabs: the M4 goes, a one-handed gun to the free (left) hand
+aimhold none
+idle 40
+shoot goofy-hold angles=60,120,240,300 dist=2.6 height=0.3 target=1.0
+# The D-pad while holding: two-handed guns skipped.
+aimhold RIGHT
+idle 3
+aimhold none
+idle 15
+aimhold RIGHT
+idle 3
+aimhold none
+idle 15
+aimhold RIGHT
+idle 3
+aimhold none
+idle 15
+aimhold RIGHT
+idle 3
+aimhold none
+idle 30
+# The pistol, aimed and fired while towed.
+weapon 22 300
+idle 30
+drive 8 4 0
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 40
+shoot goofy-pistol-aimed angles=60,120,240,300 dist=2.6 height=0.3 target=1.1
+aimhold RB LB
+idle 12
+shoot goofy-pistol-firing angles=60,300 dist=2.6 height=0.3 target=1.1
+idle 40
+aimhold none
+idle 30
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 40
+shoot goofy-pistol-aimed-other-side angles=60,120,240,300 dist=2.6 height=0.3 target=1.1
+aimhold RB LB
+idle 30
+aimhold none
+idle 30
+# The Tec-9.
+weapon 32 300
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 40
+shoot goofy-tec9-aimed angles=60,120,240,300 dist=2.6 height=0.3 target=1.1
+aimhold RB LB
+idle 30
+aimhold none
+idle 30
+# Let go: the M4 can be picked again.
+aimhold B
+idle 4
+aimhold none
+idle 60
+weapon 31 300
+idle 30
+pedlog
+# Regular stance: the left hand holds on.
+unskate
+wait 60
+option 6 0
+skate
+idle 30
+respawn 2000 -2494 13.6 90
+idle 40
+towcar 405 -4.2 0 1          # regular: the board's "ahead" is behind him; the car in front, his way
+ped 7 -8 9
+ped 7 -8 -9
+wait 60
+idle 20
+aimhold ls=0,1
+idle 40
+aimhold none
+idle 40
+shoot regular-hold angles=60,120,240,300 dist=2.6 height=0.3 target=1.0
+weapon 22 300
+idle 30
+drive 8 4 0
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 40
+shoot regular-pistol-aimed angles=60,120,240,300 dist=2.6 height=0.3 target=1.1
+aimhold none
+idle 30
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 40
+shoot regular-pistol-aimed-other-side angles=60,120,240,300 dist=2.6 height=0.3 target=1.1
+aimhold none
+idle 30
+quit

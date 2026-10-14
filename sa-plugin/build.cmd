@@ -20,6 +20,8 @@ cl /nologo /std:c++latest /EHsc /W3 /Fobuild\ /Fe:build\stick_combo_test.exe tes
 build\stick_combo_test.exe || exit /b 1
 cl /nologo /std:c++latest /EHsc /W3 /Fobuild\ /Fe:build\test_script_test.exe tests\test_script_test.cpp || exit /b 1
 build\test_script_test.exe || exit /b 1
+cl /nologo /std:c++latest /EHsc /W3 /Fobuild\ /Fe:build\drop_place_test.exe tests\drop_place_test.cpp || exit /b 1
+build\drop_place_test.exe || exit /b 1
 rem Same settings as plugin-sdk's own SA release projects (static CRT,
 rem C++latest, LTCG, NDEBUG: without it plugin-sdk's asserts kept their source
 rem paths, the builder's user folder included, in the ASI).
@@ -35,6 +37,9 @@ rem The Skate 3 audio converter Setup runs (sounds, SK8-FM, trick names).
 cl /nologo /std:c++latest /EHsc /MT /O2 /W3 /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /Fobuild\ /Fe:build\skate-audio.exe tools\skate_audio.cpp ^
    mfplat.lib mfreadwrite.lib mfuuid.lib ole32.lib || exit /b 1
 echo Built build\skate-audio.exe
+rem The object dropper's converter Setup runs (ramps, rails, ledges).
+cl /nologo /std:c++latest /EHsc /MT /O2 /W3 /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /Fobuild\ /Fe:build\skate-objects.exe tools\skate_objects.cpp || exit /b 1
+echo Built build\skate-objects.exe
 
 if /i not "%~1"=="install" exit /b 0
 if not exist "%GAME%\gta_sa.exe" (echo Game not found at %GAME% & exit /b 1)

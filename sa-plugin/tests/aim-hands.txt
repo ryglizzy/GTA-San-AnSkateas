@@ -1,0 +1,86 @@
+﻿# Close-ups of both hands on the long guns (user 2026-10-11: the SPAS's
+# front hand just past the forend's rear lip, wrapped round it as a real
+# shooter's; the pump shotgun's front hand on the pump through every shot).
+# Targets on his right (gun on the left shoulder, right hand in front) and
+# on his left; standing and rolling both ways. aim=24/34 centres the photo
+# on the right/left hand. SK_ARM_TRACE logs "Pump:" after every shot.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 27 300
+weapon 25 300
+weapon 31 900
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+ped 7 14 -3                  # ahead (his right standing)
+ped 7 -14 3                  # behind (far round on his left)
+ped 7 -3 11                  # on his left, ~40 deg off his chest's front
+wait 30
+env SK_ARM_TRACE 1
+env SK_LOCK_SIDE -1           # tests lock his right (-1) / left (1) by the chest, not the camera-relative stick
+# ---------------- SPAS-12
+weapon 27 300
+idle 20
+aimhold RB
+idle 60
+shoot h-spas-R-front angles=20,90,160,270,340 dist=0.75 height=0.1 aim=24
+shoot h-spas-R-grip angles=20,160,270 dist=0.75 height=0.1 aim=34
+aimhold none
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 90
+shoot h-spas-L-front angles=20,90,160,270,340 dist=0.75 height=0.1 aim=34
+shoot h-spas-L-grip angles=20,160,270 dist=0.75 height=0.1 aim=24
+aimhold none
+idle 30
+# ---------------- pump shotgun
+weapon 25 300
+idle 20
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 60
+shoot h-shotgun-R-front angles=20,90,160,270,340 dist=0.75 height=0.1 aim=24
+aimhold none
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 90
+shoot h-shotgun-L-front angles=20,90,160,270,340 dist=0.75 height=0.1 aim=34
+aimhold none
+idle 30
+# ---------------- AR
+weapon 31 900
+idle 20
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 60
+shoot h-ar-R-front angles=20,90,160,270,340 dist=0.75 height=0.1 aim=24
+aimhold none
+idle 30
+# ---------------- pump shotgun rolling both ways, firing (pumps every shot)
+weapon 25 300
+idle 20
+roll 3
+idle 30
+aimhold RB LB
+pad 50 ls=0.4,0
+shoot h-shotgun-C-firing angles=60,120,240,300 dist=1.0 height=0.1 aim=24
+pad 50 ls=-0.4,0
+aimhold none
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+roll -3
+idle 30
+aimhold RB LB
+pad 50 ls=0.4,0
+shoot h-shotgun-D-firing angles=60,120,240,300 dist=1.0 height=0.1 aim=34
+pad 50 ls=-0.4,0
+aimhold none
+idle 20
+quit

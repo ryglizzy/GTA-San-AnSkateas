@@ -1,0 +1,36 @@
+# Build menu, collision on: a preview pushed into a dropped object stops
+# flush against it instead of climbing it or going through (user
+# 2026-10-09: a second large quarter pipe ended up 6 m up, on top of the
+# first). Log: "Dropper: test move ended at ... (clear of dropped objects)"
+# and "placed ... at x y z" with z on the runway (~13.5), not on top.
+# Kind 1 = large quarter pipe.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 40
+drop 1 16 -2.5 0 0 0         # large quarter pipe ahead, where the preview will head
+idle 30
+dropkey LB X
+wait 30
+screen collide-open
+dropkey ls=0,1 for=200       # straight into it (boost after 2 s)
+wait 5
+screen collide-stopped
+dropkey A
+wait 10
+dropkey ls=0,-1 for=40       # back off...
+dropkey ls=0,1 for=120       # ...and into the one just placed
+wait 5
+screen collide-second
+dropkey A
+wait 10
+dropkey ls=1,0 for=60        # slide along
+wait 5
+screen collide-slid
+dropkey B
+idle 30
+shoot collide-placed angles=60,240 dist=14 height=4 target=1
+quit

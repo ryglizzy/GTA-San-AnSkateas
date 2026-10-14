@@ -1,0 +1,41 @@
+# Hall of Meat on a slope (user 2026-10-13: a fall from the pyramid's top
+# (Las Venturas) onto its side, a glancing tumble on down at 21-24 m/s, broke
+# nothing: no bone lost 13 m/s in any ONE step). Speed lost now counts over 3
+# steps (50 ms). Easy (the user's), drops onto the pyramid's west face, then
+# the old 12 m / 25 m runway drops for comparison. SK_HOM_TRACE logs each
+# bail's one-step numbers too ("in one step: ...").
+load 2
+place 2326.7 1283.2 98.5 270   # the pyramid's top
+clock 12 0
+weather 1
+wait 120
+env SK_HOM_TRACE 1
+skate
+idle 60
+# ---------------- onto the face, ~34 m down
+respawn 2300 1285 100 270
+idle 200
+screen p1
+idle 300
+# ---------------- higher on the face, ~25 m down
+respawn 2310 1285 100 270
+idle 200
+screen p2
+idle 300
+# ---------------- lower, ~40 m down
+respawn 2290 1285 95 270
+idle 200
+screen p3
+idle 300
+# ---------------- runway: 12 m and 25 m (Easy)
+unskate
+wait 30
+place 2050 -2494 13.6 90
+wait 120
+skate
+idle 30
+respawn 1990 -2494 26 90
+idle 400
+respawn 1990 -2494 39 90
+idle 400
+quit

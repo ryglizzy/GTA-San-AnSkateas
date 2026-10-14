@@ -1,0 +1,32 @@
+# Free aim dragged against the screen's edge turns Skate's camera (user
+# 2026-10-11), at the crosshair's speed; RB let go: it pans back quickly.
+# Standing, no peds (free aim): right stick right for 3 s (crosshair to the
+# edge, then the camera turns right), left for 2 s, then RB let go.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 31 900
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 150
+env SK_AIM_TRACE 1
+screen t1-before
+aimhold RB
+idle 30
+aimhold RB rs=1,0
+idle 60
+screen t2-at-edge
+idle 120
+screen t3-turned-right
+aimhold RB rs=-1,0
+idle 120
+screen t4-back-left
+aimhold none
+idle 6
+screen t5-panning
+idle 30
+screen t6-recovered
+quit

@@ -1,0 +1,95 @@
+# Replays (user 2026-10-12: Skate 3's replay editor, 30 s, BACK / pause menu).
+# Rides ~12 s on the runway (pushes, an ollie, past a parked car), opens the
+# replay (as BACK does) and photographs: its end with the game camera, 3 s
+# in, Skate 3's four replay cameras, then the editor's own cameras (step 3):
+# Follow (and orbited round him with the left stick, aimed at his head with
+# R3), Tripod (playing: it stays put and turns to him), Free (looked round
+# with the right stick), zoom; playing, rewinding, then after closing.
+# Cameras: 0 Game, 1 Follow, 2 Tripod, 3 Free, 4-7 Replay Left/Top/Right/
+# Reverse. In a replay the test pad is `aimhold` (sticks, buttons). Log:
+# "Replay opened", "Replay: camera ...", "Test: replay ...", "Test:   camera
+# ... from him", "Replay closed".
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 60
+car 400 40 4 0               # a parked car ahead, to his left (in the recording)
+idle 30
+pad 20 A
+idle 40
+pad 20 A
+idle 60
+pad 10 rs=0,-1
+pad 5 rs=0,1                 # an ollie
+idle 120
+pad 20 A
+idle 300
+replay open
+wait 20
+screen r01-end-game-camera
+replay seek 3
+wait 10
+screen r02-3s-game-camera
+replay camera 4
+wait 10
+screen r03-replay-left
+replay camera 5
+wait 10
+screen r04-replay-top
+replay camera 6
+wait 10
+screen r05-replay-right
+replay camera 7
+wait 10
+screen r06-replay-reverse
+replay camera 0
+wait 5
+replay camera 1
+wait 10
+screen r07-follow
+aimhold ls=1,0
+wait 40
+aimhold none
+wait 5
+screen r08-follow-orbited
+aimhold R3
+wait 3
+aimhold none
+aimhold R3
+wait 3
+aimhold none
+wait 5
+screen r09-follow-head
+replay camera 2
+replay seek 2
+replay play
+wait 70
+screen r10-tripod-playing
+replay pause
+replay camera 3
+aimhold rs=1,0
+wait 25
+aimhold none
+wait 5
+screen r11-free-looked
+aimhold Y
+wait 40
+aimhold none
+wait 5
+screen r12-free-zoomed
+replay camera 0
+replay seek 4
+replay play
+wait 60
+screen r13-playing
+replay speed -1.5
+wait 40
+screen r14-rewinding
+replay close
+wait 20
+idle 60
+screen r15-skating-again
+quit

@@ -29,6 +29,8 @@ pub(crate) struct CameraRuntime {
     /// Native message order, including End followed by Begin in one graph tick.
     /// The simulation schedule drains these after advance.
     pub simulation_rate_requests: Vec<SimulationRateRequest>,
+    /// SanAnskateas addition: kept for `with_graph`.
+    slow_motion: SlowMotionSettings,
 }
 
 #[cfg(test)]
@@ -36,6 +38,13 @@ pub(crate) struct CameraRuntime {
 mod tests;
 impl CameraRuntime {
     pub fn load(root: &Path) -> Result<Self, String> {
+        Self::load_graph(root, "Default_cameragraph.stategraph")
+    }
+
+    /// SanAnskateas addition: a camera running another of Skate 3's camera
+    /// graphs (private/stock/data/script/camera/), e.g. the replay editor's
+    /// replay01..04_cameragraph.stategraph.
+    pub fn load_graph(root: &Path, graph_file: &str) -> Result<Self, String> {
         let data = Collections::load(root)?;
         let values = data.words::<32>("slowmotion_controller", "default", "timescale")?
             .map(f32::from_bits);
@@ -46,8 +55,7 @@ impl CameraRuntime {
             },
             fps_at_scale_one: data.float("slowmotion_controller", "default", "fps_at_scale_one")?,
         };
-        let graph = CameraGraph::load(&root.join(
-            "private/stock/data/script/camera/Default_cameragraph.stategraph"), slow_motion)?;
+        let graph = CameraGraph::load(&root.join("private/stock/data/script/camera").join(graph_file), slow_motion)?;
         let samples = |name: &str| -> Result<ShakeSamples, String> {
             let path = root.join("private/stock/data/camera").join(name);
             shake_data::parse(&std::fs::read_to_string(&path)
@@ -58,11 +66,28 @@ impl CameraRuntime {
             compass_settings: settings::compass_settings(&data)?, shakes: [samples("1.shk")?, samples("2.shk")?],
             trajectories: core::array::from_fn(|_| TrajectoryResult::new()), frame: None,
             latest_subject: None,
-            simulation_rate_requests: Vec::new() })
+            simulation_rate_requests: Vec::new(), slow_motion })
+    }
+
+    /// SanAnskateas addition: a fresh camera (nothing seen yet) running
+    /// another graph with this one's shots and settings, without reading the
+    /// collections again (seconds: the replay cameras are made on demand).
+    pub fn with_graph(&self, root: &Path, graph_file: &str) -> Result<Self, String> {
+        let graph = CameraGraph::load(&root.join("private/stock/data/script/camera").join(graph_file), self.slow_motion)?;
+        let mut camera = Self { manager: CameraMan::new(), subject: SubjectPublisher::new(), graph,
+            shots: self.shots.clone(), settings: self.settings, compass_settings: self.compass_settings,
+            shakes: self.shakes.clone(), trajectories: core::array::from_fn(|_| TrajectoryResult::new()), frame: None,
+            latest_subject: None, simulation_rate_requests: Vec::new(), slow_motion: self.slow_motion };
+        camera.set_aspect_ratio(self.aspect_ratio());
+        Ok(camera)
     }
 
     pub fn set_aspect_ratio(&mut self, value: f32) {
         self.manager.state.aspect_ratio = value;
+    }
+    /// SanAnskateas addition (replays: the replay camera takes the game's).
+    pub fn aspect_ratio(&self) -> f32 {
+        self.manager.state.aspect_ratio
     }
     pub fn selected_shot(&self) -> &str { &self.manager.shots.current().name }
 

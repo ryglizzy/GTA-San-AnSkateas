@@ -1,0 +1,126 @@
+# User 2026-10-11: (1) no shots after loading a save (the game clock goes
+# back; SK_TEST_CLOCKJUMP stands in for it: the gun must still fire);
+# (2) gangster style canted as GTA's dual wield (top ~60 deg in, not flat):
+# pistol, UZI, sawn-off in both hands; (3) GTA's own reload animations for
+# the pistol, silenced pistol and M4 (SK_TEST_CLIP 1: the next shot empties
+# it, so the reload starts at a known moment), both hands.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 900
+weapon 23 900
+weapon 28 900
+weapon 26 300
+weapon 31 900
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+ped 7 14 -3
+ped 7 -3 11
+wait 30
+env SK_ARM_TRACE 1
+# ---------------- (1) a clock jump, then fire
+weapon 22 900
+idle 20
+env SK_LOCK_SIDE -1
+env SK_TEST_CLOCKJUMP 1
+aimhold RB LB
+idle 60
+aimhold none
+env SK_TEST_CLOCKJUMP 0
+idle 20
+# ---------------- (2) gangster cant, both hands
+aimhold RB
+idle 60
+shoot c-pistol-R angles=45,315,0 dist=1.6 height=0.3 target=1.3
+aimhold none
+idle 20
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+shoot c-pistol-L angles=45,135,0 dist=1.6 height=0.3 target=1.3
+aimhold none
+idle 20
+weapon 28 900
+idle 20
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 80
+shoot c-uzi-R angles=45,315 dist=1.6 height=0.3 target=1.3
+aimhold none
+idle 20
+weapon 26 300
+idle 20
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+shoot c-sawn-L angles=45,135 dist=1.6 height=0.3 target=1.3
+aimhold none
+idle 20
+# ---------------- (3) GTA's reloads: pistol (right), silenced (left), M4 (right shoulder, then left)
+weapon 22 900
+idle 20
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 60
+env SK_TEST_CLIP 1
+aimhold RB LB
+idle 14
+shoot r-pistol-1 angles=45,315 dist=1.8 height=0.3 target=1.2
+idle 12
+shoot r-pistol-2 angles=45,315 dist=1.8 height=0.3 target=1.2
+idle 12
+shoot r-pistol-3 angles=45,315 dist=1.8 height=0.3 target=1.2
+aimhold none
+env SK_TEST_CLIP 0
+idle 40
+weapon 23 900
+idle 20
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+env SK_TEST_CLIP 1
+aimhold RB LB
+idle 14
+shoot r-silenced-1 angles=135,45 dist=1.8 height=0.3 target=1.2
+idle 12
+shoot r-silenced-2 angles=135,45 dist=1.8 height=0.3 target=1.2
+idle 12
+shoot r-silenced-3 angles=135,45 dist=1.8 height=0.3 target=1.2
+aimhold none
+env SK_TEST_CLIP 0
+idle 40
+weapon 31 900
+idle 20
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+env SK_TEST_CLIP 1
+aimhold RB LB
+idle 14
+shoot r-m4-1 angles=45,315 dist=2.0 height=0.3 target=1.2
+idle 12
+shoot r-m4-2 angles=45,315 dist=2.0 height=0.3 target=1.2
+idle 12
+shoot r-m4-3 angles=45,315 dist=2.0 height=0.3 target=1.2
+aimhold none
+env SK_TEST_CLIP 0
+idle 40
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 80
+env SK_TEST_CLIP 1
+aimhold RB LB
+idle 14
+shoot r-m4L-1 angles=135,225 dist=2.0 height=0.3 target=1.2
+idle 12
+shoot r-m4L-2 angles=135,225 dist=2.0 height=0.3 target=1.2
+idle 12
+shoot r-m4L-3 angles=135,225 dist=2.0 height=0.3 target=1.2
+aimhold none
+env SK_TEST_CLIP 0
+idle 30
+quit

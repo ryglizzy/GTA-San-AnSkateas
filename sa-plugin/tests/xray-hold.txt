@@ -1,0 +1,24 @@
+# Hall of Meat's X-ray held for the whole bail (user 2026-10-13: "Dont make
+# the bones fade away. Make them last until CJ is reset out of the bail
+# state"). A 25 m drop on the runway (Hard): photos early, late in the bail
+# (it used to be gone after 2.6 s), and after Skate resets him.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+option 0 2                   # hard
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 120
+respawn 1990 -2494 39 90
+idle 150
+screen x1-early
+idle 200
+screen x2-late
+idle 200
+screen x3-later
+idle 600
+screen x4-after-reset
+quit

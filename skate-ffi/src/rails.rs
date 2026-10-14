@@ -33,6 +33,9 @@ const MIN_RAIL: f32 = 24.0;
 const MAX_SLOPE: f32 = 0.7;
 /// Chains continue through a joint turning less than about 35 degrees.
 const MIN_TURN_COS: f32 = 0.82;
+/// SanAnskateas addition: faces whose normals agree this closely (about 2.5
+/// degrees) are one flat top; the edge between them is a seam.
+const COPLANAR_COS: f32 = 0.999;
 /// The skate engine counts rails in a u16.
 const MAX_RAILS: usize = u16::MAX as usize;
 
@@ -45,6 +48,12 @@ pub struct RailCensus {
 
 /// Rails over `tris` (map units, z up), each a polyline of two or more points.
 pub fn find(tris: &[[Vec3; 3]]) -> (Vec<Vec<Vec3>>, RailCensus) {
+    find_with(tris, false)
+}
+
+/// SanAnskateas addition: `find`, keeping coplanar seams as candidates when
+/// `keep_seams` (as the mashup did; for comparing).
+pub fn find_with(tris: &[[Vec3; 3]], keep_seams: bool) -> (Vec<Vec<Vec3>>, RailCensus) {
     let grid = Grid::build(tris);
     let mut probe = Probe {
         tris,
@@ -56,7 +65,7 @@ pub fn find(tris: &[[Vec3; 3]]) -> (Vec<Vec<Vec3>>, RailCensus) {
 
     // Every edge of a walkable face, once.
     let key = |v: Vec3| v.to_array().map(|x| (x * 8.).round() as i32);
-    let mut edges: HashMap<([i32; 3], [i32; 3]), (Vec3, Vec3, Vec3, Vec3)> = HashMap::new();
+    let mut edges: HashMap<([i32; 3], [i32; 3]), (Vec3, Vec3, Vec3, Vec3, bool)> = HashMap::new();
     for tri in tris {
         let normal = (tri[1] - tri[0]).cross(tri[2] - tri[0]).normalize_or_zero();
         if normal.z <= UPWARD_Z {
@@ -67,13 +76,29 @@ pub fn find(tris: &[[Vec3; 3]]) -> (Vec<Vec<Vec3>>, RailCensus) {
             let (a, b) = (tri[i], tri[(i + 1) % 3]);
             let (ka, kb) = (key(a), key(b));
             let k = if ka < kb { (ka, kb) } else { (kb, ka) };
-            edges.entry(k).or_insert((a, b, normal, centroid));
+            // SanAnskateas addition: an edge between two faces in one plane,
+            // one on each side of it, is a seam inside a flat top, never a
+            // lip. On a top narrower than twice PROBE_OUT (a rail's 7 cm bar)
+            // the probe past the seam missed the top and took it for a lip:
+            // a rail zigzagging back across the bar, which stopped grinds
+            // dead. (Two faces on the same side are one top drawn twice: its
+            // edge stays a candidate.)
+            edges
+                .entry(k)
+                .and_modify(|e| {
+                    let across = (e.1 - e.0).cross(e.2);
+                    e.4 |= e.2.dot(normal) > COPLANAR_COS && across.dot(e.3 - e.0) * across.dot(centroid - e.0) < 0.;
+                })
+                .or_insert((a, b, normal, centroid, false));
         }
     }
     let candidates = edges.len();
 
     let mut lips = Vec::new();
-    for (a, b, normal, centroid) in edges.into_values() {
+    for (a, b, normal, centroid, seam) in edges.into_values() {
+        if seam && !keep_seams {
+            continue;
+        }
         let along = b - a;
         let len = along.length();
         if len < 1. || along.z.abs() > MAX_SLOPE * len {

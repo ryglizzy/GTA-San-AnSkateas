@@ -1,0 +1,54 @@
+# Which way up the gun sits in the hand (SK_GUN_UP 1/2/5 = the hand's +y,
+# +z, -z as the gun's top): the silenced pistol aimed, seen from the side,
+# and the shotgun. Then a free-aim ollie and landing with SK_AIM_TRACE on:
+# "Aim trace" lines show the camera and the crosshair through it.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 23 300                # silenced pistol
+skate
+idle 30
+aimhold RB
+wait 25
+env SK_GUN_UP 1
+wait 3
+shoot axis-pistol-up1 angles=90,300 dist=1.4 height=0.2 target=1.4
+env SK_GUN_UP 2
+wait 3
+shoot axis-pistol-up2 angles=90,300 dist=1.4 height=0.2 target=1.4
+env SK_GUN_UP 5
+wait 3
+shoot axis-pistol-up5 angles=90,300 dist=1.4 height=0.2 target=1.4
+aimhold none
+wait 15
+weapon 25 100                # shotgun
+aimhold RB
+wait 25
+env SK_GUN_UP 1
+wait 3
+shoot axis-shotgun-up1 angles=90,300 dist=1.8 height=0.2 target=1.4
+env SK_GUN_UP 2
+wait 3
+shoot axis-shotgun-up2 angles=90,300 dist=1.8 height=0.2 target=1.4
+env SK_GUN_UP 5
+wait 3
+shoot axis-shotgun-up5 angles=90,300 dist=1.8 height=0.2 target=1.4
+env SK_GUN_UP 1
+aimhold none
+wait 15
+respawn 1990 -2494 13.6 90   # free-aim ollie and landing, traced
+idle 20
+pad 20 A
+idle 30
+aimhold RB
+idle 20
+env SK_AIM_TRACE 1
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 70
+env SK_AIM_TRACE 0
+aimhold none
+idle 10
+quit

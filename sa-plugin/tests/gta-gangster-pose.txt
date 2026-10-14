@@ -1,0 +1,28 @@
+# GTA's own dual-wield (gangster) hold, as the reference for ours (user
+# 2026-10-11: "tilted chamber side up slightly to match in game ... when
+# dual wielding"). On the board GTA's animation is held on CJ and its arms
+# captured before the skater's pose replaces them (as reloads are): dual
+# pistols (colt45pro, group 15), dual sawn-offs (sawnoffpro, 17), UZI (13);
+# logs each hand's gun roll and photographs GTA's arms as they are.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 300
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+gtaanim 15 224 0.05
+wait 25
+shoot g-colt45pro angles=0,30,330,180 dist=2.0 height=0.3 target=1.3
+gtaanim 15 224 0.3
+wait 25
+gtaanim 17 224 0.05
+wait 25
+shoot g-sawnoffpro angles=0,30,330 dist=2.0 height=0.3 target=1.3
+gtaanim 13 224 0.05
+wait 25
+shoot g-uzi angles=0,30,330 dist=2.0 height=0.3 target=1.3
+quit

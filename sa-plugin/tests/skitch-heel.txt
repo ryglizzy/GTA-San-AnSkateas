@@ -1,0 +1,95 @@
+# Skitching holds round his heels (user 2026-10-13, screenshot: a stopped
+# car's back corner grabbed behind his back bent him over backwards, head to
+# the sky), both stances: a car's back well behind his back isn't grabbed
+# ("Skitch: not grabbed: ... behind his back"); one a little behind is, his
+# chest turned toward it, no leaning back; towed away it comes round in
+# front. Then shooting a driver through the windshield (the same day: the
+# line stopped at the car): "Test: ped ... dead".
+# (Goofy faces left of his way: heels on his right. Regular faces right:
+# heels on his left; its "ahead" is behind him, so cars go at -ahead, turned
+# round with a 4th value 1, and "left" flips too.)
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 300
+option 6 1                   # goofy
+skate
+idle 30
+env SK_ARM_TRACE 1
+# --- goofy: well behind his back, not grabbed
+respawn 2000 -2494 13.6 90
+idle 40
+towcar 405 2.4 -1.7
+wait 60
+idle 20
+aimhold ls=0,1
+idle 30
+aimhold none
+idle 20
+screen goofy-behind-not-grabbed
+# --- goofy: a little behind his back, grabbed, chest turned
+respawn 1940 -2494 13.6 90
+idle 40
+towcar 405 3.0 -0.8
+wait 60
+idle 20
+aimhold ls=0,1
+idle 40
+aimhold none
+idle 30
+shoot goofy-slightly-behind angles=60,120,240,300 dist=2.6 height=0.3 target=1.0
+drive 6 3 0
+idle 150
+shoot goofy-towed angles=60,300 dist=2.6 height=0.3 target=1.0
+aimhold B
+idle 4
+aimhold none
+idle 60
+# --- regular
+unskate
+wait 60
+option 6 0
+skate
+idle 30
+respawn 1880 -2494 13.6 90
+idle 40
+towcar 405 -3.0 -0.8 1
+wait 60
+idle 20
+aimhold ls=0,1
+idle 40
+aimhold none
+idle 30
+shoot regular-slightly-behind angles=60,120,240,300 dist=2.6 height=0.3 target=1.0
+aimhold B
+idle 4
+aimhold none
+idle 30
+respawn 1820 -2494 13.6 90
+idle 40
+towcar 405 -2.4 -1.7 1
+wait 60
+idle 20
+aimhold ls=0,1
+idle 30
+aimhold none
+idle 20
+screen regular-behind-not-grabbed
+# --- a driver shot through the windshield (pistol, free aim)
+respawn 1760 -2494 13.6 90
+idle 40
+car 405 -10 0 0              # facing him, 10 m out
+wait 30
+driver
+wait 30
+aimhold RB
+idle 30
+aimhold RB LB
+idle 90
+aimhold none
+idle 30
+pedlog
+screen driver-shot
+quit

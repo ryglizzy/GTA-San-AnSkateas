@@ -1,0 +1,65 @@
+# Which way the board's shots land (env SK_AIM_MODE, see Shoot): a fresh ped
+# 10 m ahead for each, locked on and shot with the pistol for 1.5 s, then
+# "Test: ped ... health" for every ped so far (one more each round). Then
+# the M4's free-aim crosshair (GTA's own, at GTA's third-person spot): at
+# rest, and grown from sustained fire.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 500                # pistol
+skate
+idle 30
+env SK_AIM_MODE 0
+ped 7 10 0
+wait 25
+aimhold RB
+wait 10
+aimhold RB LB
+wait 90
+aimhold none
+pedlog
+wait 40
+env SK_AIM_MODE 1
+ped 7 10 0
+wait 25
+aimhold RB
+wait 10
+aimhold RB LB
+wait 90
+aimhold none
+pedlog
+wait 40
+env SK_AIM_MODE 2
+ped 7 10 0
+wait 25
+aimhold RB
+wait 10
+aimhold RB LB
+wait 90
+aimhold none
+pedlog
+wait 40
+env SK_AIM_MODE 3
+ped 7 10 0
+wait 25
+aimhold RB
+wait 10
+aimhold RB LB
+wait 90
+aimhold none
+pedlog
+wait 40
+weapon 31 500                # M4: free aim, crosshair at rest then grown
+aimhold RB rs=0,1
+wait 15
+aimhold RB
+wait 20
+screen crosshair-rest
+aimhold RB LB
+wait 40
+screen crosshair-firing
+aimhold none
+wait 20
+quit

@@ -1,0 +1,27 @@
+# Build menu opened under the overhang outside the user's Las Venturas
+# safehouse (where they started skating, 2235.6 1285.2): the log's
+# "Dropper: preview at ... slope grid ..." and "opened resting at z ..."
+# lines show what the ground search found (street z ~9.8 there).
+load 2
+place 2235.6 1285.2 9.9 81
+clock 12 0
+weather 1
+wait 120
+skate
+idle 40
+dropkey LB X
+wait 40
+screen overhang-open-81
+dropkey B
+idle 30
+unskate
+place 2235.6 1285.2 9.9 -99
+wait 60
+skate
+idle 40
+dropkey LB X
+wait 40
+screen overhang-open-minus99
+dropkey B
+idle 20
+quit

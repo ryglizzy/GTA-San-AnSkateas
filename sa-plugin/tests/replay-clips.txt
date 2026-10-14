@@ -1,0 +1,62 @@
+# Replay clip markers (step 5, user 2026-10-12: "clip markers like Skate 3.
+# Make proper film timeline time markers on the recording bar"). Rides ~12 s,
+# opens the replay, cuts it into 3 clips (Game Camera, Follow, Replay Right at
+# half speed), sets In / Out, tries a marker too close (refused), deletes
+# and puts back a marker, photographs the timeline and the Edit Clip panel,
+# then plays In to Out (each clip its camera; the slow one slow; stops at
+# Out). Log: "Test: replay timeline: ...", "Replay: clip N camera ...".
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 60
+pad 20 A
+idle 40
+pad 20 A
+idle 60
+pad 10 rs=0,-1
+pad 5 rs=0,1                 # an ollie
+idle 120
+pad 20 A
+idle 360
+replay open
+replay seek 3
+replay marker                # clip 1 (0-3 s) / clip 2
+replay camera 1              # clip 2: Follow
+replay seek 7
+replay marker                # clip 2 (3-7 s) / clip 3
+replay camera 6              # clip 3: Replay Right
+replay clipspeed 0.5
+replay seek 7.2
+replay marker                # too close to the 7 s marker (0.2 s; within 0.1 s it would delete it): refused
+replay seek 1
+replay in
+replay seek 10.5
+replay out
+replay seek 3
+replay marker                # on the 3 s marker: deleted
+replay marker                # and back
+replay camera 1
+wait 10
+screen c01-timeline
+replay menu
+wait 5
+screen c02-edit-clip
+replay menu
+replay seek 1
+replay play
+wait 40
+screen c03-clip1-game
+wait 90
+screen c04-clip2-follow
+wait 150
+screen c05-clip3-right-slow
+wait 200
+screen c06-at-out
+replay hide
+wait 5
+screen c07-hidden
+replay close
+quit

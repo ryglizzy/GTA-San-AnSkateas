@@ -10,8 +10,9 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $here = $PSScriptRoot
 $us10Size = 14383616 # gta_sa.exe 1.0 US (or a downgraded copy)
-$modVersion = '1.1'
+$modVersion = '1.2'
 $audioVersion = '1.1' # raise when skate-audio.exe makes new sounds: older installs make them again
+$objectsVersion = '1.3' # raise when skate-objects.exe makes new or changed objects (1.3: Hall of Meat's X-ray skeleton)
 
 function Say($text) { Write-Host $text }
 function Fail($text) {
@@ -208,6 +209,32 @@ if ($makeAudio) {
     } else {
         Set-Content -LiteralPath $audioMarker -Value $audioVersion -Encoding ascii
         Say "Skate 3 audio made in $audio"
+    }
+}
+
+# 2c. The object dropper's ramps, rails and ledges, from Skate 3's own
+# models (well under a second). Made whenever default.xex was picked in this
+# run, or when the installed ones are missing or older.
+$objects = Join-Path $modDir 'skate-objects'
+$objectsMarker = Join-Path $objects 'version.txt'
+$objectsCurrent = (Test-Path -LiteralPath $objectsMarker) -and ((Get-Content -LiteralPath $objectsMarker -Raw).Trim() -eq $objectsVersion)
+if ($xex -or -not $objectsCurrent) {
+    if (-not $xex) {
+        if (-not $Unattended) {
+            [System.Windows.Forms.MessageBox]::Show("Next, select your Skate 3 default.xex again. The object dropper's ramps and rails are made from it.", 'GTA San Anskateas setup', 'OK', 'Information') | Out-Null
+        }
+        $xex = PickXex
+    }
+    $objectsTool = Join-Path $here 'converter\skate-objects.exe'
+    if (-not (Test-Path -LiteralPath $objectsTool)) { Fail "the object converter is missing ($objectsTool)." }
+    Say "Making the object dropper's ramps and rails ..."
+    if (Test-Path -LiteralPath $objects) { Remove-Item -LiteralPath $objects -Recurse -Force }
+    & $objectsTool --skate (Split-Path $xex) --out $objects
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "  Warning: the object dropper's objects could not be made (see the messages above); the dropper stays off." -ForegroundColor Yellow
+    } else {
+        Set-Content -LiteralPath $objectsMarker -Value $objectsVersion -Encoding ascii
+        Say "Objects made in $objects"
     }
 }
 

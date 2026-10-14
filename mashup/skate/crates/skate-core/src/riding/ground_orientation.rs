@@ -86,10 +86,56 @@ impl GroundOrientation {
         self.up_velocity = Vector3::ZERO;
         self.ground_normal = UP;
         self.ground_blend = 0.0;
+        // SanAnskateas addition: a NaN in a history doesn't outlive a reset.
+        let mut reseeded = false;
+        for filter in [&mut self.ground_filter, &mut self.slow_filter, &mut self.fast_filter] {
+            reseeded |= filter.reseed_if_not_finite(lanes(UP));
+        }
+        if reseeded {
+            crate::notes::note("reckoning filters held NaN: started again from up".into());
+        }
     }
+    /// SanAnskateas addition: `update_native`, keeping the last good state
+    /// when a step comes out non-finite (or with a zero up). Landing into a
+    /// manual at 12 m/s made `up` NaN and the engine stopped ("non-finite
+    /// reckoning_up", user 2026-10-10); the recovery then threw him off. The
+    /// note names the inputs that weren't usable.
+    pub fn update(&mut self, settings: &GroundOrientationSettings, input: GroundOrientationInput) {
+        let before = self.clone();
+        self.update_native(settings, input);
+        let ok = [self.up, self.target, self.ground_normal, self.up_velocity, self.dynamic_up].iter().all(|v| finite(*v))
+            && self.ground_blend.is_finite()
+            && dot(self.up, self.up) > 0.25;
+        if !ok {
+            *self = before;
+            note_guard(|| {
+                let named = [
+                    ("ground normal", input.ground_normal),
+                    ("com to deck", input.com_to_deck),
+                    ("dynamic up", input.dynamic_up),
+                    ("board up", input.board_up),
+                    ("board forward", input.board_forward),
+                    ("effective board forward", input.effective_board_forward),
+                    ("previous reckoning right", input.previous_reckoning_right),
+                ];
+                let bad: Vec<String> = named
+                    .iter()
+                    .filter(|(_, v)| !finite(*v) || dot(*v, *v) < 1e-12)
+                    .map(|(name, v)| format!("{name} {:?}", [v.x, v.y, v.z]))
+                    .collect();
+                format!(
+                    "reckoning up kept (ground): {} (speed {}, {} wheels)",
+                    if bad.is_empty() { "inputs look fine".to_string() } else { bad.join(", ") },
+                    input.speed,
+                    input.wheel_contact_count
+                )
+            });
+        }
+    }
+
     /// Complete up/normal branch82D8C934..82D8D650, before CalculateTransform,
     /// CalculateDynamicLean and CalculateTilt. BodySpin runs before this stage.
-    pub fn update(&mut self, settings: &GroundOrientationSettings, input: GroundOrientationInput) {
+    fn update_native(&mut self, settings: &GroundOrientationSettings, input: GroundOrientationInput) {
         let normalized_com = normalize_safe(input.com_to_deck, Vector3::ZERO);
         let amount = settings.dynamic_up_vs_ground_y.evaluate(input.ground_normal.y);
         let prediction = normalize_safe(blend(
@@ -157,6 +203,19 @@ impl GroundOrientation {
         }
         self.slow_filter.publish_current(lanes(self.up));
         self.fast_filter.publish_current(lanes(self.up));
+    }
+}
+
+/// SanAnskateas addition (guards): every lane a finite number.
+pub(crate) fn finite(v: Vector3) -> bool { v.x.is_finite() && v.y.is_finite() && v.z.is_finite() }
+
+/// SanAnskateas addition: a guard's note, once and then every 120th time in
+/// a row at most (a bad input can repeat each step).
+pub(crate) fn note_guard(text: impl FnOnce() -> String) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static TRIPS: AtomicU32 = AtomicU32::new(0);
+    if TRIPS.fetch_add(1, Ordering::Relaxed) % 120 == 0 {
+        crate::notes::note(text());
     }
 }
 

@@ -1,0 +1,26 @@
+# Skate mode frame cost. Pushes up to speed down the LS runway (scripted
+# steps), then rolls 25 s stepped as when playing (freerun: sk_update_async,
+# the engine on its own thread). Log: "Perf (10 s skating): N fps ...; ours
+# per frame ..." lines (engine ~0.0x ms when it runs alongside the frame);
+# photos: the board still drawn right (its state block).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 30
+pad 20 A
+idle 40
+pad 20 A
+idle 40
+pad 20 A
+idle 60
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 60
+freerun 1500
+screen perf-board
+shoot perf-board-close angles=60,240 dist=2.5 height=0.6 target=0.3
+freerun 120
+quit

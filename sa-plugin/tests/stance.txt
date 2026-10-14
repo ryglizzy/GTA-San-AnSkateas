@@ -1,0 +1,50 @@
+﻿# Stance (user 2026-10-12: Regular / Goofy in Options > SAN ANSKATEAS,
+# Regular by default). Rides Regular, photographs him from behind and from
+# the side (Replay Left), gets off, picks Goofy, rides and photographs the
+# same; changing it while riding only logs "from the next time he gets on".
+# Then the menu tour photographs the page with the STANCE row. The player's
+# settings are put back at the end. Regular = left foot forward.
+load 2
+place 2050 -2494 13.6 90
+clock 12 0
+weather 1
+wait 90
+option 6 0
+skate
+idle 60
+pad 20 A
+idle 200
+screen regular-behind
+replay open
+wait 20
+replay camera 4
+wait 10
+screen regular-side
+replay camera 6
+wait 10
+screen regular-other-side
+replay close
+wait 10
+unskate
+wait 60
+option 6 1
+skate
+idle 60
+pad 20 A
+idle 200
+screen goofy-behind
+replay open
+wait 20
+replay camera 4
+wait 10
+screen goofy-side
+replay camera 6
+wait 10
+screen goofy-other-side
+replay close
+wait 10
+option 6 0
+idle 30
+menutour
+idle 60
+quit

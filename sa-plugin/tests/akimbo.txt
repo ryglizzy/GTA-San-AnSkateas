@@ -1,0 +1,79 @@
+﻿# Akimbo (user 2026-10-11): at max weapon skill GTA gives CJ two of the
+# gun (its twin flag); both arms aim, no hand-over, both guns fire, each only
+# when its arm can point at the target. Pistol, sawn-off (4 shells: 2 per
+# gun, then GTA's dual reload), UZI. Targets: one ~25 deg to his left of
+# front (both guns), one ~78 deg to his right (right gun only).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skill 69 1000
+skill 73 1000
+skill 75 1000
+weapon 22 900
+weapon 26 300
+weapon 28 900
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 150
+ped 7 14 -3
+ped 7 -3 11
+ped 7 8 -4.6                 # ~95 deg round on his right: only the right gun can point at it
+wait 30
+env SK_ARM_TRACE 1
+# ---------------- pistols
+weapon 22 900
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+shoot a-pistol-front angles=0,45,315,180 dist=2.0 height=0.4 target=1.2
+aimhold RB LB
+idle 40
+aimhold none
+idle 60
+env SK_LOCK_SIDE -1
+aimhold RB
+idle 80
+shoot a-pistol-right angles=0,45,315 dist=2.0 height=0.4 target=1.2
+aimhold RB LB
+idle 40
+aimhold none
+idle 60
+env SK_LOCK_SIDE -2
+aimhold RB
+idle 80
+shoot a-pistol-farright angles=0,45,315 dist=2.0 height=0.4 target=1.2
+aimhold RB LB
+idle 40
+aimhold none
+idle 60
+# ---------------- sawn-offs: 4 shells, then GTA's dual reload
+weapon 26 300
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+shoot a-sawn-front angles=0,45,315 dist=2.0 height=0.4 target=1.2
+aimhold RB LB
+idle 70
+shoot a-sawn-reload1 angles=0,45 dist=2.0 height=0.4 target=1.2
+idle 25
+shoot a-sawn-reload2 angles=0,45 dist=2.0 height=0.4 target=1.2
+idle 25
+shoot a-sawn-reload3 angles=0,45 dist=2.0 height=0.4 target=1.2
+aimhold none
+idle 60
+# ---------------- UZIs
+weapon 28 900
+idle 60
+aimhold RB
+idle 80
+shoot a-uzi-front angles=0,45,315 dist=2.0 height=0.4 target=1.2
+aimhold RB LB
+idle 30
+aimhold none
+idle 20
+quit

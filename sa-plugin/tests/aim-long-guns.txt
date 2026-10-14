@@ -1,0 +1,65 @@
+# Long guns (AimBody, UpdateAim): aimed at a ped on his right, the gun
+# goes to his left shoulder by itself (the hand on the target's side holds
+# the foregrip, the gun across his chest); SK_ARM_TRACE logs "Arm trace"
+# lines: whether each arm reaches its target, the gun's angle from his
+# chest, the other hand's palm (+1 = up). Photos: the AR aimed and at the
+# low ready; the shotgun aimed; the combat shotgun changing shoulders,
+# aimed, at the low ready; the pistol upright. Then a free-aim ollie with
+# SK_AIM_TRACE on: the camera's tilt ("fwd z") should hold while aiming.
+# Log: "Aim: weapon N to the left hand".
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 31 500                # M4
+skate
+idle 30
+ped 7 14 0
+wait 20
+env SK_ARM_TRACE 1
+aimhold RB
+wait 70
+shoot long-ar-aim angles=60,120,240,300 dist=2.2 height=0.4 target=1.3
+aimhold none
+wait 40
+shoot long-ar-ready angles=60,300 dist=2.2 height=0.4 target=1.3
+weapon 25 100                # shotgun
+aimhold RB
+wait 70
+shoot long-shotgun-aim angles=60,120,240,300 dist=2.2 height=0.4 target=1.3
+aimhold none
+wait 30
+weapon 27 100                # combat shotgun
+wait 30
+aimhold RB
+wait 14
+shoot long-spas-swap angles=60,300 dist=2.2 height=0.4 target=1.3
+wait 56
+shoot long-spas-aim angles=60,120,240,300 dist=2.2 height=0.4 target=1.3
+aimhold RB LB
+wait 40
+aimhold none
+wait 40
+shoot long-spas-ready angles=60,300 dist=2.2 height=0.4 target=1.3
+env SK_ARM_TRACE 0
+weapon 22 200                # pistol
+aimhold RB
+wait 30
+shoot long-pistol angles=60,300 dist=2.2 height=0.4 target=1.3
+aimhold none
+wait 15
+respawn 1990 -2494 13.6 90   # free-aim ollie and landing, traced
+idle 20
+pad 20 A
+idle 60
+aimhold RB
+idle 60
+env SK_AIM_TRACE 1
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 70
+env SK_AIM_TRACE 0
+aimhold none
+idle 10
+quit

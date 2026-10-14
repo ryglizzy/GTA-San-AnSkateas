@@ -1,0 +1,36 @@
+# Left-stick lock-on (user 2026-10-11: an NPC "in the middle of my right field
+# of view, in between CJ and the right / left edge" wasn't picked). Peds in
+# the right and left halves of the view; RB with the stick right, left,
+# centred. "Aim: target at" lines name who locked; free aim starts log why
+# the nearest weren't ("Aim:   not locked").
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 900
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 150
+ped 7 16 -7
+ped 7 16 7
+ped 7 9 -2
+wait 30
+screen l0-view
+aimhold RB ls=1,0
+idle 40
+screen l1-stick-right
+aimhold none
+idle 60
+aimhold RB ls=-1,0
+idle 40
+screen l2-stick-left
+aimhold none
+idle 60
+aimhold RB
+idle 40
+screen l3-centred
+aimhold none
+idle 30
+quit

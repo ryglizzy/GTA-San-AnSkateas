@@ -1,0 +1,26 @@
+# Riding smoothness (user 2026-10-11: "subtle jittering on CJ's whole body
+# and board when riding", 12+ times in a session; not earlier that day).
+# SK_JITTER_TRACE logs every frame's engine tick, skater root and the final
+# camera ("J" lines) with the live world generation and the aim zoom; the
+# frames are stepped as in play (freerun: sk_update_async). Phases: coast,
+# coast aiming, coast past a car that stops next to him (world rebuilds).
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 300
+skate
+idle 30
+respawn 2040 -2494 13.6 90
+idle 40
+env SK_JITTER_TRACE 1
+pad 150 A                    # push up to speed
+freerun 180                  # coast
+aimhold RB
+freerun 180                  # coast, aiming
+aimhold none
+car 400 25 4 -9              # a car ahead beside his line rolls, brakes and stops
+freerun 300                  # coast past it while the world takes it in
+env SK_JITTER_TRACE 0
+quit

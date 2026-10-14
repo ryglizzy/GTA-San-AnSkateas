@@ -1,0 +1,36 @@
+# A grenade thrown while skitching goofy (user 2026-10-13: grenades allowed
+# while holding on): the right hand holds the car, so GTA's toss is mirrored
+# onto the left arm and the grenade leaves from the left hand. Log: "Aim:
+# threw weapon 16 at ...", "Test: throw start speed".
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 16 10
+option 6 1                   # goofy
+skate
+idle 30
+respawn 2000 -2494 13.6 90
+idle 40
+towcar 405 4.2 0
+ped 7 14 9
+wait 60
+idle 20
+aimhold ls=0,1
+idle 40
+aimhold none
+idle 30
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 40
+aimhold RB LB
+idle 8
+shoot goofy-grenade-windup angles=60,300 dist=2.6 height=0.3 target=1.1
+aimhold RB
+idle 6
+shoot goofy-grenade-release angles=60,300 dist=2.6 height=0.3 target=1.1
+idle 120
+aimhold none
+idle 30
+quit

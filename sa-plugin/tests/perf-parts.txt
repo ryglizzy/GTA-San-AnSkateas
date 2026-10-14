@@ -1,0 +1,47 @@
+# Skate mode's frame cost by system (2026-10-11 review of the additions
+# since the 2026-10-09 performance work: aiming, held guns, Hall of Meat,
+# car hits, X-ray). Each section gets on, rolls ~11 s stepped as when playing
+# (freerun) and gets off, so each logs its own "Perf (10 s skating)" line:
+# 1 plain riding, 2 an M4 carried, 3 the M4 aimed (RB held), 4 Hall of
+# Meat's X-ray held on (every kind of bone), 5 plain again.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+# ---- 1 plain riding
+skate
+idle 30
+freerun 700
+unskate
+wait 30
+# ---- 2 an M4 carried
+weapon 31 500
+skate
+idle 30
+freerun 700
+unskate
+wait 30
+# ---- 3 the M4 aimed (RB held: free aim, no peds here)
+skate
+idle 30
+aimhold RB
+freerun 700
+aimhold none
+unskate
+wait 30
+# ---- 4 the X-ray on
+weapon 0 0
+skate
+idle 30
+env SK_XRAY_SHOW 1
+freerun 700
+env SK_XRAY_SHOW 0
+unskate
+wait 30
+# ---- 5 plain again
+skate
+idle 30
+freerun 700
+unskate
+quit

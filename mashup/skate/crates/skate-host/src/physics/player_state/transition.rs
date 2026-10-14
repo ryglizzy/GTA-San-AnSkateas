@@ -59,6 +59,18 @@ pub(super) fn set(
     skater: &mut SkaterRuntime,
     requested: PhysicalStateId,
 ) -> Result<(), String> {
+    // SanAnskateas addition: Skate 3's PhysicsAirSecondary (the selector asks
+    // for it from a grind while a "GrindTrick" animation plays, e.g. the
+    // darkslide flip-out ollie, and leaves it for PhysicsAir the moment that
+    // animation's flag clears) has no Enter/Exit in this port: the transition
+    // failed ("requires its native Enter/Exit production adapter") and the
+    // host reset him onto the board. PhysicsAir stands in for it.
+    let requested = if requested == PhysicalStateId::PhysicsAirSecondary {
+        skate_core::notes::note(format!("{:?} -> PhysicsAirSecondary taken as PhysicsAir (grind trick)", skater.player_state.current()));
+        PhysicalStateId::PhysicsAir
+    } else {
+        requested
+    };
     // RevertGround owns a real native Enter/Update/Fill lifecycle. Preserve
     // the selector request so its turning controller can run.
     skater.player_state.requested_state = requested;

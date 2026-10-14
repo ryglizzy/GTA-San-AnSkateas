@@ -50,6 +50,15 @@ typedef struct SkPose {
     float camera_fov;         /* degrees */
 } SkPose;
 
+/* One recorded engine tick's camera for a replay (sk_replay_cameras). */
+typedef struct SkReplayCamera {
+    uint64_t tick;     /* the same numbering as SkPose.tick */
+    float position[3];
+    float forward[3];  /* unit vector it looks along */
+    float up[3];
+    float fov;         /* degrees */
+} SkReplayCamera;
+
 typedef struct SkWorldInfo {
     uint32_t generation; /* compare with what sk_install_world/sk_queue_world returned */
     uint32_t triangles;
@@ -122,6 +131,16 @@ typedef struct SkMarker {
     float progress;           /* 0..1 while holding to go back */
 } SkMarker;
 
+/* One placed object dropper object (sk_objects_set). kind: its line in
+ * skate-objects\objects.txt (0 = first). transform (host space, 16 floats,
+ * column-major, rotation and translation only) moves the object's model,
+ * taken in host axes and units, into the world: a model point (x, y, z) of
+ * its .skom (Skate axes, metres) is first (x, -z, y) / meters_per_unit. */
+typedef struct SkObject {
+    uint32_t kind;
+    float transform[16];
+} SkObject;
+
 /* Compile-time checks that this header matches the DLL. */
 typedef char sk_controls_size_check[sizeof(SkControls) == 12 ? 1 : -1];
 typedef char sk_pose_size_check[sizeof(SkPose) == 136 ? 1 : -1];
@@ -129,6 +148,7 @@ typedef char sk_world_info_size_check[sizeof(SkWorldInfo) == 20 ? 1 : -1];
 typedef char sk_feedback_size_check[sizeof(SkFeedback) == 96 ? 1 : -1];
 typedef char sk_score_size_check[sizeof(SkScore) == 120 ? 1 : -1];
 typedef char sk_marker_size_check[sizeof(SkMarker) == 16 ? 1 : -1];
+typedef char sk_object_size_check[sizeof(SkObject) == 68 ? 1 : -1];
 
 /* Starts a session. assets_dir (UTF-8) is the skate-data folder converted
  * from your own Skate 3 default.xex. triangles: triangle_count * 9 floats.
@@ -165,6 +185,20 @@ SK_API int SK_CALL sk_install_collision(SkSession* session,
 SK_API int SK_CALL sk_install_world(SkSession* session, const float* triangles, uint32_t triangle_count);
 SK_API int SK_CALL sk_queue_world(SkSession* session, const float* triangles, uint32_t triangle_count);
 SK_API int SK_CALL sk_world_info(SkSession* session, SkWorldInfo* out);
+
+/* The object dropper. sk_objects_load reads Setup's skate-objects folder
+ * (UTF-8 path) and returns how many kinds of object there are, or -1.
+ * sk_objects_set replaces the placed objects (count 0 clears them): they
+ * keep Skate 3's own collision data, their rails are found, and the current
+ * world is rebuilt with them in the background like sk_queue_world (every
+ * later world includes them too). Returns that world's generation (0 before
+ * any world was built), or -1, in which case nothing changed. */
+SK_API int SK_CALL sk_objects_load(SkSession* session, const char* dir);
+/* One kind's collision triangles in model space (host axes and units: what
+ * SkObject.transform moves), 9 floats each, wound like sk_install_world's.
+ * Writes at most max; returns how many there are (max 0 to ask), or -1. */
+SK_API int SK_CALL sk_objects_triangles(SkSession* session, uint32_t kind, float* out, uint32_t max);
+SK_API int SK_CALL sk_objects_set(SkSession* session, const SkObject* objects, uint32_t count);
 
 /* Fit a host skeleton (parents before children) to the skater; facing_yaw
  * turns the host model's forward onto the skater's (pi for SA peds). Then
@@ -226,10 +260,32 @@ SK_API int SK_CALL sk_knock(SkSession* session, const float* velocity, const flo
  * Returns the number of fixed engine steps run (0 is normal). */
 SK_API int SK_CALL sk_update(SkSession* session, float dt);
 
+/* sk_update without waiting: takes the results of the update the last call
+ * started (waiting only if it hasn't finished), starts the next one on the
+ * engine thread and returns, so the host's frame and the engine's steps run
+ * side by side. Pose, feedback and score are one host frame old. Returns the
+ * steps the finished update ran (0 on the first call). Any other call takes
+ * the update under way first. */
+SK_API int SK_CALL sk_update_async(SkSession* session, float dt);
+
 /* Run exactly one fixed step with the given pad state instead. */
 SK_API int SK_CALL sk_step(SkSession* session, const SkControls* controls);
 
 SK_API int SK_CALL sk_suspend_input(SkSession* session);
+
+/* Pad input the host takes for itself, from the next update that reads the
+ * pad. Flags: 1 = aiming a gun (Skate doesn't see RB, LB or the right stick;
+ * RT works as RB, the plant). 0 gives everything back. */
+SK_API int SK_CALL sk_set_input_filter(SkSession* session, unsigned int flags);
+
+/* Skitching: hold the skater onto a moving vehicle. Each engine step pulls
+ * the board toward velocity[3] (host units/s) plus gain (1/s) x its
+ * horizontal distance from target[3] (host space), by at most max_accel
+ * (host units/s^2: the grip), the skater with it, and steers the board along
+ * heading[3] (Skate doesn't see RB or the left stick's x while towed). Call
+ * every host frame while held (never waited on); target NULL lets go. */
+SK_API int SK_CALL sk_set_tow(SkSession* session, const float* target, const float* velocity, const float* heading,
+                              float gain, float max_accel);
 
 /* Options that apply right away (the next engine step). Difficulty is
  * "easy", "normal" or "hardcore"; camera low nonzero = Skate 3's Low ("OG")
@@ -237,8 +293,30 @@ SK_API int SK_CALL sk_suspend_input(SkSession* session);
 SK_API int SK_CALL sk_set_difficulty(SkSession* session, const char* difficulty);
 SK_API int SK_CALL sk_set_camera(SkSession* session, int low);
 SK_API int SK_CALL sk_set_trucks(SkSession* session, float tightness);
+/* Skate 3's stance: goofy nonzero (right foot forward), zero regular (left
+ * foot forward). Call while not skating; it lasts until changed. */
+SK_API int SK_CALL sk_set_stance(SkSession* session, int goofy);
 SK_API float SK_CALL sk_period(SkSession* session); /* seconds; -1 on failure */
 SK_API int SK_CALL sk_set_aspect_ratio(SkSession* session, float aspect_ratio);
+
+/* Replays (Skate 3's replay editor): the engine keeps its camera's view of
+ * the last 30 s of ticks. sk_replay_span: the first recorded tick and how
+ * many. sk_replay_cameras: every recorded tick's camera, oldest first, filmed
+ * by camera 0 (the gameplay camera as it was) or 1-4 (Skate 3's replay
+ * cameras replay01..04: left, top, right, reverse ground shots with their air
+ * and wipeout shots), up to max written; returns how many there are, or -1.
+ * Cameras 1-4 take tens of ms: call when a replay opens or its camera
+ * changes. sk_replay_clear: forget the recording. */
+SK_API int SK_CALL sk_replay_span(SkSession* session, uint64_t* first_tick, uint32_t* ticks);
+SK_API int SK_CALL sk_replay_cameras(SkSession* session, int camera, SkReplayCamera* out, uint32_t max);
+SK_API int SK_CALL sk_replay_clear(SkSession* session);
+/* Replays: the board's joints where the skater holds it now (16 floats
+ * each, column-major, host world), up to max; returns how many there are.
+ * sk_board_pose_joints poses the board from joints as sk_board_joints wrote
+ * them (count of them), into out as sk_board_pose does. Call sk_board_mesh
+ * first. */
+SK_API int SK_CALL sk_board_joints(SkSession* session, float* out, uint32_t max);
+SK_API int SK_CALL sk_board_pose_joints(SkSession* session, const float* joints, uint32_t count, float* out, uint32_t max_vertices);
 
 /* Latest pose, refreshed by sk_activate, sk_update and sk_step. */
 SK_API int SK_CALL sk_get_pose(SkSession* session, SkPose* out);
@@ -255,6 +333,11 @@ SK_API int SK_CALL sk_score(SkSession* session, SkScore* out);
 SK_API int SK_CALL sk_marker(SkSession* session, SkMarker* out);
 
 SK_API const char* SK_CALL sk_last_error(void);
+
+/* The engine's next diagnostic note (e.g. a guard caught a NaN skeleton
+ * frame, naming the bad input), NUL-terminated in out (cut to max bytes).
+ * Returns its length, 0 when there is none. */
+SK_API int SK_CALL sk_take_note(char* out, uint32_t max);
 
 #ifdef __cplusplus
 }

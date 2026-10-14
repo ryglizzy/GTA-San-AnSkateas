@@ -65,6 +65,15 @@ int main() {
     Expect("wanted needs a level 0-6", !Parse("wanted 7\n", c, error) && !Parse("wanted\n", c, error) && !Parse("wanted 1.5\n", c, error));
     Expect("menutour", Parse("menutour\n", c, error) && c[0].kind == Kind::MenuTour && !Parse("menutour now\n", c, error));
     Expect("dumpworld keeps its name", Parse("dumpworld lombard\n", c, error) && c[0].kind == Kind::DumpWorld && c[0].name == "lombard");
+    Expect("drop takes six numbers", Parse("drop 18 4 -1.5 90 -20 5\n", c, error) && c[0].kind == Kind::Drop && c[0].args[0] == 18.f &&
+                                         c[0].args[2] == -1.5f && c[0].args[4] == -20.f && c[0].args[5] == 5.f);
+    Expect("drop needs a whole kind and all six", !Parse("drop 1.5 4 0 0 0 0\n", c, error) && !Parse("drop 3 4 0 0\n", c, error) &&
+                                                      !Parse("drop -1 4 0 0 0 0\n", c, error));
+    Expect("option takes two whole numbers", Parse("option 3 1\n", c, error) && c[0].kind == Kind::Option && c[0].args[0] == 3.f &&
+                                                 !Parse("option 3\n", c, error) && !Parse("option 1.5 0\n", c, error));
+    Expect("dropkey takes buttons", Parse("dropkey LB X\n", c, error) && c[0].kind == Kind::DropKey && c[0].buttons == (0x0100 | 0x4000) &&
+                                        !Parse("dropkey\n", c, error) && !Parse("dropkey Q\n", c, error));
+    Expect("dropclear", Parse("dropclear\n", c, error) && c[0].kind == Kind::DropClear && !Parse("dropclear all\n", c, error));
 
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;

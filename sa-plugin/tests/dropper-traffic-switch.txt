@@ -1,0 +1,39 @@
+# Traffic object collision switched after placing: a Jersey barrier dropped
+# with the setting on, then the setting turned off: a free-rolling car must
+# roll through it (log "Settings: traffic object collision off (1 placed
+# objects switched)"; screens show the car past the barrier). Then the
+# reverse: dropped with it off, turned on: the car must stop at it.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 60
+respawn 1990 -2494 13.6 90   # placed on, switched off
+idle 30
+option 3 1
+drop 41 10 0 0 0 0
+idle 30
+option 3 0
+idle 30
+car 400 16 0 -9
+idle 30
+screen on-then-off-1
+idle 40
+screen on-then-off-2
+idle 60
+respawn 1900 -2494 13.6 90   # placed off, switched on
+idle 30
+drop 41 10 0 0 0 0
+idle 30
+option 3 1
+idle 30
+car 400 16 0 -9
+idle 30
+screen off-then-on-1
+idle 40
+screen off-then-on-2
+idle 30
+option 3 0
+quit

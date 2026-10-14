@@ -1,0 +1,69 @@
+﻿# Rockets, grenades and explosions in replays (user 2026-10-12, option B
+# part 3). Fires a rocket at a ped ahead (in the camera's view), then throws
+# a grenade, opens the replay: the rocket in flight with its smoke trail,
+# its explosion played again, the grenade in the air and its explosion; a
+# rewind takes the effects away. Log: "Replay: explosion type N recorded at
+# tick T" (replay seconds = (T - 5) / 60), "Replay opened: ... explosions,
+# projectiles in N ticks", "Replay: shots played at".
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 35 20
+weapon 16 20
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 120
+ped 7 -22 -3
+ped 7 -12 4
+weapon 35 20
+idle 60
+env SK_LOCK_SIDE 1
+aimhold RB
+idle 80
+aimhold RB LB
+idle 2
+aimhold RB
+idle 10
+screen live-rocket
+idle 110
+aimhold none
+idle 30
+weapon 16 20
+idle 60
+aimhold RB
+idle 60
+aimhold RB LB
+idle 2
+aimhold RB
+idle 30
+screen live-grenade
+idle 210
+aimhold none
+idle 30
+replay open
+wait 10
+replay seek 4.30
+wait 5
+replay play
+wait 14
+screen r1-rocket-flying
+wait 30
+screen r2-rocket-later
+wait 40
+screen r3-after-rocket
+replay seek 4.30
+wait 5
+screen r4-rewound-no-effects
+replay seek 9.0
+wait 5
+replay play
+wait 30
+screen r5-grenade-air
+wait 150
+screen r6-grenade-boom
+replay close
+wait 10
+quit

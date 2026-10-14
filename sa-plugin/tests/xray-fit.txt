@@ -1,0 +1,21 @@
+# Hall of Meat: Skate 3's X-ray bones fitted to CJ (env SK_XRAY_SHOW 1 holds
+# the X-ray on with every kind of bone: every third broken (red), the next a
+# hard hit (white), the rest untouched). Close-ups without and with it, photos
+# from around him, the player's view.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 150
+screen x0-before
+shoot x1-head-plain angles=0,90,270 dist=1.6 height=0.05 aim=5
+shoot x2-hips-plain angles=0,90 dist=1.8 height=0.05 aim=1
+env SK_XRAY_SHOW 1
+idle 10
+shoot x3-head angles=0,90,270 dist=1.6 height=0.05 aim=5
+shoot x4-hips angles=0,90 dist=1.8 height=0.05 aim=1
+screen x5-view
+shoot x6-standing angles=0,60,120,180,240,300 dist=2.6 height=0.2 target=1.0
+quit

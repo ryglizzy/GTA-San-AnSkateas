@@ -1,0 +1,38 @@
+# Lock-on with two peds lined up (user 2026-10-11: it favours a far target
+# behind a much closer one in the same direction). Pairs ahead of and behind
+# the board: one 8 m out and 0.6 m off the line, one 30 m out on it. Each
+# RB press logs "Aim: target at x y" (test mode): the near ones are at
+# y -2493.4 (ahead, x 1982) / -2494.6 (behind, x 1998), the far ones at
+# x 1960 / 2020. Pressed with the stick centred, pushed up and pushed down.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 22 300
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 40
+ped 7 8 0.6
+ped 7 30 0
+ped 7 -8 -0.6
+ped 7 -30 0
+wait 30
+aimhold RB
+idle 20
+aimhold none
+idle 20
+aimhold RB ls=0,1
+idle 20
+aimhold none
+idle 20
+aimhold RB ls=0,-1
+idle 20
+aimhold none
+idle 20
+aimhold RB ls=0.7,0.7
+idle 20
+aimhold none
+idle 20
+quit

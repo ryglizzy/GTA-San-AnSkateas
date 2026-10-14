@@ -1,0 +1,12 @@
+# SAVE PLACED OBJECTS, part B: slot 7 loaded (needs SaveObjects=1 in the ini
+# before the game starts: the setting is read as the save loads): the two
+# objects come back where they were, in GTA's world and Skate's.
+load 7
+wait 120
+droplog
+place 2044 -2494 13.6 270    # facing them (east)
+wait 90
+skate                        # Skate's camera: behind him, looking east
+idle 90
+screen loaded
+quit

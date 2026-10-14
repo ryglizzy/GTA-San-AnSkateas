@@ -1,0 +1,54 @@
+# CJ's upper body with guns on the board (AimBody): photos only, judged by
+# eye (not a trick test). The AR at the low ready (both hands on it), aimed
+# at a ped (chest turned part way, left hand on the foregrip), mid-ollie
+# while carrying, aimed while riding, mid-kickflip while aimed; the shotgun
+# carried and aimed; the pistol aimed.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 31 500                # M4
+skate
+idle 40
+shoot arms-ar-carry angles=60,120,240,300 dist=2.4 height=0.5 target=1.2
+ped 7 15 0
+wait 20
+aimhold RB
+wait 25
+shoot arms-ar-aim angles=60,120,240,300 dist=2.4 height=0.5 target=1.2
+aimhold none
+wait 20
+respawn 1990 -2494 13.6 90   # riding with the AR
+idle 20
+pad 20 A
+idle 30
+pad 20 A
+idle 30
+pad 10 rs=0,-1
+pad 5 rs=0,1
+idle 10
+shoot arms-ar-ollie angles=60,300 dist=2.6 height=0.5 target=1.2
+idle 60
+aimhold RB
+idle 30
+shoot arms-ar-ride-aim angles=60,300 dist=2.6 height=0.5 target=1.2
+pad 10 rs=0,-1
+pad 4 rs=-0.6,1
+idle 10
+shoot arms-ar-kickflip-aim angles=60,300 dist=2.6 height=0.5 target=1.2
+aimhold none
+idle 60
+weapon 25 100                # shotgun
+idle 20
+shoot arms-shotgun-carry angles=60,300 dist=2.4 height=0.5 target=1.2
+aimhold RB
+idle 25
+shoot arms-shotgun-aim angles=60,300 dist=2.4 height=0.5 target=1.2
+aimhold none
+weapon 22 200                # pistol
+aimhold RB
+idle 25
+shoot arms-pistol-aim angles=60,300 dist=2.4 height=0.5 target=1.2
+aimhold none
+quit

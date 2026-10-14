@@ -1,0 +1,22 @@
+# Hall of Meat, the user's own bail (2026-10-13): riding down the pyramid's
+# west face at ~21 m/s, bailing on it and tumbling to the bottom. Put on the
+# face facing down it (no push: gravity), Easy. SK_HOM_TRACE: each bail's
+# one-step numbers too ("in one step: ...").
+load 2
+place 2326.7 1283.2 98.5 270   # the pyramid's top
+clock 12 0
+weather 1
+wait 120
+env SK_HOM_TRACE 1
+skate
+idle 60
+respawn 2318 1285 88 90        # high on the west face, facing down it
+idle 600
+screen r1
+respawn 2322 1278 93 90
+idle 600
+screen r2
+respawn 2318 1292 88 90
+idle 600
+screen r3
+quit

@@ -1,0 +1,32 @@
+# The shotguns' off hand on the pump / forend (AimBody: PumpOf, from the
+# model): close photos of the front hand, aimed, for the pump shotgun (and
+# mid-pump after a shot) and the combat shotgun. "Gun N shape" lines give
+# each model's underside along its barrel.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+weapon 25 100                # pump shotgun
+skate
+idle 30
+ped 7 14 0
+wait 20
+env SK_ARM_TRACE 1
+aimhold RB
+wait 60
+shoot pump-shotgun angles=30,90,150 dist=1.4 height=0.2 target=1.35
+aimhold RB LB
+wait 2
+aimhold RB
+wait 18
+shoot pump-stroke angles=30,90 dist=1.4 height=0.2 target=1.35
+aimhold none
+wait 20
+weapon 27 100                # combat shotgun
+aimhold RB
+wait 60
+shoot pump-spas angles=30,90,150 dist=1.4 height=0.2 target=1.35
+aimhold none
+wait 10
+quit

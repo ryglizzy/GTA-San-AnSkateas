@@ -1,0 +1,42 @@
+# Peds GTA deleted before the replay opened (user 2026-10-12: "no solution
+# for keeping ped bodies loaded in for 30 seconds / not despawning cause of
+# distance traveled"). Two peds by him, then he's moved 290 m away so GTA's
+# crowd deletes them ("Test: ped ... gone"), then the replay opens and goes
+# back to when they stood there: stand-ins of the same model show, posed
+# from the recording ("Replay: N of M deleted peds stood in for"), and go
+# again on closing. Also photographs the replay's grouped button guide.
+load 2
+place 2050 -2494 13.6 90     # LS airport runway, facing west
+clock 12 0
+weather 1
+wait 90
+skate
+idle 30
+respawn 1990 -2494 13.6 90
+idle 60
+ped 7 -7 -2.5
+ped 7 -9 3
+wait 30
+idle 120
+screen live-peds
+respawn 1700 -2494 13.6 90
+idle 180
+pedlog
+replay open
+wait 10
+screen replay-end-buttons
+replay seek 2.5
+wait 5
+screen replay-stand-ins
+replay menu
+wait 5
+screen replay-edit-clip-buttons
+replay menu
+wait 5
+replay camera 1
+wait 5
+screen replay-follow-buttons
+replay close
+wait 10
+pedlog
+quit
