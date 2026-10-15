@@ -1,6 +1,6 @@
 # GTA San AnSkateas
 
-**Major v1.2 Update Released!** Replays, Hall of Meat, guns on the board,
+**Major v1.2 Update Released!** Replays, Hall of Meat, Riding and Shooting,
 skitching, the object dropper and more: see the zip's `README.txt`.
 
 Skate 3 skating inside GTA San Andreas. Press **J** (or **L3 + R3** on a
