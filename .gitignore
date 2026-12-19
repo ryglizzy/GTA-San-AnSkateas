@@ -19,3 +19,6 @@ release/vgmstream/
 test-worlds/
 sound-picker/
 .claude/
+
+# Keep the Rust source crate tracked.
+!/mashup/skate/crates/skate-data/
