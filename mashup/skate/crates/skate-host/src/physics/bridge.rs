@@ -4,6 +4,12 @@ use bevy::prelude::*;
 use skate_data::skate_map::{Collision, Geometry, Rail, SkateMap};
 use std::path::Path;
 
+/// Opt-in local asset verification, excluded from normal game builds.
+#[cfg(feature = "character-gesture-self-test")]
+pub fn verify_character_gesture_variants(root: &Path) {
+    crate::graph_host::motion_character_gesture::verify_stock_hand_variants(root);
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Controls {
     pub buttons: u16,
@@ -15,6 +21,8 @@ pub struct Session {
     physics: GamePhysics,
     skater: SkaterRuntime,
     controls: PlayerControls,
+    character_held: u8,
+    character_pressed: u8,
     graphs: StockGraphs,
     input: ControllerInput,
     camera: CameraRuntime,
@@ -26,6 +34,8 @@ pub struct Session {
     /// publications, for replays (see `replay_cameras`).
     replay: crate::camera::ReplayRecording,
     root: std::path::PathBuf,
+    requested_push_speed: f32,
+    requested_push_power: f32,
 }
 /// SanAnskateas addition: how far back a replay goes (user 2026-10-12: 30 s,
 /// Skate 3's own footage limit).
@@ -71,7 +81,20 @@ pub struct Tow {
     pub gain: f32,
     pub max_accel: f32,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BoardPoseMode {
+    Riding,
+    GroundGrab,
+    AirGrab,
+    Carrying,
+    Free,
+}
+impl BoardPoseMode {
+    pub fn is_grab(self) -> bool { matches!(self, Self::GroundGrab | Self::AirGrab) }
+}
+
 pub struct Pose {
+    pub leading_foot_key: u32,
     pub root: Mat4,
     pub bones: Vec<Mat4>,
     pub names: Vec<String>,
@@ -79,6 +102,18 @@ pub struct Pose {
     pub velocity: Vec3,
     pub tick: u64,
     pub state: String,
+    pub board_mode: BoardPoseMode,
+    /// Render-only identity of the native main animation, for host pose fitting.
+    pub animation: Option<String>,
+    /// Read-only normalized main-tree playback time for render contact release.
+    pub animation_phase: f32,
+    /// Native IK contact weights; render adapters must not plant a lifted foot.
+    pub foot_support: [f32; 2],
+    pub grab_hands: [bool;2],
+    pub push_contact: Option<usize>,
+    pub push_active: bool,
+    /// Anatomical foot and the native surface plane when a plant trick is active.
+    pub ground_plant: Option<(usize, Vec3, Vec3, f32)>,
 }
 /// SanAnskateas addition: the score HUD's view of the last tick (see `Session::score`).
 pub use crate::scoring_runtime::View as ScoreView;
@@ -102,6 +137,21 @@ pub struct Feedback {
     pub landing_grade: u32,
     /// How hard the foot brake is on (0-1, the animation's brake attribute).
     pub brake: f32,
+}
+/// Diagnostic publication only; does not choose gesture or board behavior.
+#[derive(Clone, Copy, Debug)]
+pub struct CharacterState {
+    pub state: u32,
+    pub filtered_state: u32,
+    pub board_held: u32,
+    pub busy_hands: [u32; 2],
+    pub channels: u32,
+    pub flags: u32,
+    pub end_calls: u32,
+    pub gesture: i32,
+    pub stage: i32,
+    pub hands: i32,
+    pub direction: i32,
 }
 /// SanAnskateas addition: the session marker menu (held LB) as Skate 3's
 /// PlayerUI shows it.
@@ -151,9 +201,13 @@ impl Session {
         Ok(Self {
             replay: crate::camera::ReplayRecording::new(replay_ticks),
             root: root.to_path_buf(),
+            requested_push_speed: 1.0,
+            requested_push_power: 1.0,
             physics,
             skater,
             controls: PlayerControls::load(root)?,
+            character_held: 0,
+            character_pressed: 0,
             graphs,
             input: ControllerInput::default(),
             camera: CameraRuntime::load(root)?,
@@ -253,6 +307,7 @@ impl Session {
     /// the trick under way and the equipment carry on.
     pub fn set_difficulty(&mut self, difficulty: &str) -> Result<(), String> {
         self.physics.set_difficulty(crate::difficulty::Difficulty::parse(difficulty)?);
+        self.apply_push_tuning();
         Ok(())
     }
     /// SanAnskateas addition: the skater's stance, Skate 3's profile setting
@@ -261,6 +316,10 @@ impl Session {
     /// stance and the animation's mirror). The port started him goofy.
     pub fn set_stance(&mut self, goofy: bool) {
         self.skater.animation.set_customisation(u32::from(goofy), 0);
+    }
+    /// Authored additive posture profile, selected by the host pause menu.
+    pub fn set_posture(&mut self, profile: u32) -> Result<(), String> {
+        self.skater.animation.motion.animation.set_posture_profile(profile)
     }
     /// SanAnskateas addition: Skate 3's camera option, Low (the older games'
     /// "OG" camera) or High (Skate 3's default).
@@ -280,20 +339,66 @@ impl Session {
     /// 8.5 m/s) and each kick's target speed through the mashup's trainer
     /// tuning; the camera's "at pushable speed" test follows it.
     pub fn set_push_speed(&mut self, scale: f32) {
-        self.physics.trainer.push_speed = scale;
-        self.skater.ground.set_push_speed(scale);
+        self.requested_push_speed = scale;
+        self.apply_push_tuning();
     }
     /// SanAnskateas addition: scales how much speed one kick can add
     /// (MaxPushDVStart/End) through the mashup's trainer tuning.
     pub fn set_push_power(&mut self, scale: f32) {
-        self.physics.trainer.push_power = scale;
+        self.requested_push_power = scale;
+        self.apply_push_tuning();
+    }
+    fn apply_push_tuning(&mut self) {
+        // Hardcore uses the authored push speed/impulse, including when the
+        // mode changes live. Other modes retain the host's requested tuning.
+        let hardcore = self.physics.difficulty_index() == 2;
+        let speed = if hardcore { 1.0 } else { self.requested_push_speed };
+        self.physics.trainer.push_speed = speed;
+        self.physics.trainer.push_power = if hardcore { 1.0 } else { self.requested_push_power };
+        self.skater.ground.set_push_speed(speed);
     }
     /// SanAnskateas addition: a host stepping the engine itself (`tick`)
     /// gives the session marker's hold timer its time this way.
     pub fn collect_marker_time(&mut self, dt: f32) {
         self.markers.collect_time(f64::from(dt));
     }
+    /// Host directions use the Xbox D-pad bit order: Up, Down, Left, Right.
+    pub fn set_character_input(&mut self, selections: [u8; 4], held: u8, pressed: u8) {
+        self.physics.set_gesture_preferences(Some(selections.map(u32::from)));
+        self.character_held = held;
+        self.character_pressed = pressed;
+    }
+    pub fn character_gesture(&self) -> Option<u32> {
+        self.skater.animation.motion.gesture_publication.map(|gesture| gesture.gesture)
+    }
+    pub fn character_state(&self) -> CharacterState {
+        let motion = &self.skater.animation.motion;
+        let [stage, hands, direction] = motion.gesture_phase();
+        let channels = ["GestureBoth", "GestureRight", "GestureLeft", "RetrieveBoard", "Shove", "WipeoutPushOff"]
+            .iter().enumerate().fold(0, |mask, (i, name)| mask | (u32::from(motion.animation.channels.has(name)) << i));
+        let intents = &motion.animation.motion_intents;
+        let mut flags = ["OB_Mount", "OB_Dismount", "ForceBrake"]
+            .iter().enumerate().fold(0, |mask, (i, name)| mask | (u32::from(intents.contains_key(name)) << i));
+        if let Some(p) = motion.gesture_physical {
+            flags |= u32::from(p.suppress_up) << 3;
+            flags |= u32::from(p.force_brake_bypass) << 4;
+            flags |= u32::from(p.ground321) << 5;
+            flags |= u32::from(p.state_offboard75) << 6;
+        }
+        CharacterState {
+            state: self.skater.player_state.current() as u32,
+            filtered_state: motion.condition_inputs.physical_state.as_ref().map_or(u32::MAX, |s| s.category),
+            board_held: u32::from(self.skater.player_input.physical.off_board.flag_311 != 0),
+            busy_hands: motion.hand_services.busy_hands,
+            channels, flags, end_calls: motion.gesture_end_calls,
+            gesture: self.character_gesture().map_or(-1, |id| id as i32),
+            stage, hands, direction,
+        }
+    }
     pub fn suspend_input(&mut self) {
+        self.character_held = 0;
+        self.character_pressed = 0;
+        self.skater.animation.motion.end_gesture_channels();
         self.input = ControllerInput::default();
         self.markers.suspend();
     }
@@ -375,6 +480,18 @@ impl Session {
             self.physics.animation_profile.physics_mode,
             self.skater.player_input.physical.state.state_16,
         );
+        const HELD: [&str; 4] = ["GestureUpHeld", "GestureDownHeld", "GestureLeftHeld", "GestureRightHeld"];
+        const START: [&str; 4] = ["GestureUpStart", "GestureDownStart", "GestureLeftStart", "GestureRightStart"];
+        let pressed = std::mem::take(&mut self.character_pressed);
+        for i in 0..4 {
+            let mask = 1 << i;
+            if self.character_held & mask != 0 {
+                self.controls.action_intents.insert(HELD[i], 1.0);
+            }
+            if pressed & mask != 0 {
+                self.controls.action_intents.insert(START[i], 1.0);
+            }
+        }
         super::frame::advance(
             &mut self.physics,
             &mut self.skater,
@@ -434,10 +551,56 @@ impl Session {
         self.advance_published()
     }
     pub fn pose(&self) -> Pose {
+        use skate_core::player::state::PhysicalStateId::*;
+        let state = self.skater.player_state.current();
+        let processed = &self.skater.player_input.processed;
+        let off_board = &self.skater.player_input.physical.off_board;
+        let animation = self.skater.animation.motion.animation.current_name.as_deref().unwrap_or("");
+        let grab_hands = [self.skater.animation_input.fields.flags2472 & 0x80 != 0,
+                          self.skater.animation_input.fields.flags2472 & 0x100 != 0];
+        let double_grab = animation.contains("BLEND_DBL") || animation.contains("GR_GRAB_N_DBL");
+        let board_mode = match state {
+            BipedGround | BipedAir | OffBoardPushing => {
+                if off_board.flag_311 != 0 { BoardPoseMode::Carrying } else { BoardPoseMode::Free }
+            }
+            WipeoutGround | Sleeping | Nonspecific | Teleporting => BoardPoseMode::Free,
+            PhysicsGround | GroundAnimation
+                if processed.flags_2468 & (1 << 5) != 0 || double_grab || grab_hands.iter().any(|&hand| hand) => {
+                // Ground grabs publish individual hand events too. They need
+                // contact fitting, but must retain the native board-following
+                // body pose rather than acquiring the airborne torso lean.
+                BoardPoseMode::GroundGrab
+            }
+            PhysicsGround | GroundAnimation | PhysicsAir | KnownAir | PhysicsAirSecondary
+                if processed.flags_2468 & (1 << 5) != 0 || (double_grab && !animation.ends_with("_OUT")) || grab_hands == [true, true] => {
+                // The stock motion graph flags a grab, including no-foot variations.
+                BoardPoseMode::AirGrab
+            }
+            _ => BoardPoseMode::Riding,
+        };
         let v = self.physics.board.bodies()[skate_core::physics::board::BodyId::Deck.index()]
             .rates
             .linear_velocity;
+        let plant = &self.skater.footplant;
+        let boneless = &self.skater.boneless;
+        let xyz = |v: [f32; 4]| Vec3::new(v[0], v[1], v[2]);
+        let predicted_plant = |weight| plant.selected_toe.map(|toe| {
+            (usize::from(toe == 19), xyz(plant.contact), xyz(plant.result.contact_normal), weight)
+        });
+        let ground_plant = match state {
+            FootPlant if plant.flag_627 && plant.hit => predicted_plant(1.0),
+            KnownAir if plant.requested && plant.candidate && plant.hit && plant.contact_time < 0.10 => {
+                predicted_plant(0.85 * (1.0 - plant.contact_time / 0.10).clamp(0.0, 1.0))
+            }
+            Boneless if processed.flags_2480 & (1 << 13) == 0 => {
+                Some((usize::from(boneless.right), xyz(boneless.anchor), Vec3::ZERO, 1.0))
+            }
+            _ => None,
+        };
+        let (push_active, push_contact, _, _) = self.push_state();
         Pose {
+            leading_foot_key:
+                self.skater.animation.checkpoint_stance(),
             root: crate::animation::native_matrix(
                 self.skater.animated_skeleton.roots.animation_to_world,
             ),
@@ -457,7 +620,29 @@ impl Session {
             }),
             velocity: Vec3::new(v.x, v.y, v.z),
             tick: self.physics.ticks,
-            state: format!("{:?}", self.skater.player_state.current()),
+            state: format!("{state:?}"),
+            board_mode,
+            animation: self.skater.animation.motion.animation.current_name.clone(),
+            animation_phase: self.skater.animation.motion.animation.current_time().ok()
+                .zip(self.skater.animation.motion.animation.current_length().ok())
+                .filter(|&(time, length)| time.is_finite() && length.is_finite() && length > 0.0)
+                .map_or(0.0, |(time, length)| (time / length).clamp(0.0, 1.0)),
+            grab_hands,
+            push_contact,
+            push_active,
+            ground_plant,
+            foot_support: core::array::from_fn(|i| {
+                use skate_core::animation::foot_ik::status::Mode;
+                let feet = &self.skater.foot_ik.state;
+                let limb = &feet.limbs[i];
+                if (board_mode == BoardPoseMode::Riding || board_mode.is_grab()) && feet.feet_enabled()
+                    && limb.mode == Mode::OnDeck && feet.frames[i].within_contact_bounds
+                {
+                    limb.board_blend.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }),
         }
     }
     /// SanAnskateas addition: the wipeout checks that fired since the last
@@ -466,6 +651,20 @@ impl Session {
     pub fn take_wipeout_checks(&mut self) -> u64 {
         std::mem::take(&mut self.skater.wipeout.state.seen)
     }
+    /// Render/audio observation of the authored push, never a button timer.
+    pub fn push_state(&self) -> (bool, Option<usize>, f32, bool) {
+        use skate_core::player::state::PhysicalStateId;
+        let grounded = self.skater.player_state.current() == PhysicalStateId::PhysicsGround;
+        let flags = self.skater.animation_input.fields.flags2468;
+        let active = grounded && (flags & (1 << 27) != 0 ||
+            self.skater.animation.motion.animation.current_name.as_deref().is_some_and(|n| n.contains("PUSH")));
+        let foot = (grounded && flags & (1 << 27) != 0 && flags & (1 << 25) != 0)
+            .then_some(usize::from(flags & (1 << 26) != 0));
+        let preparing = grounded && self.skater.animation.motion.animation.current_name.as_deref()
+            .is_some_and(|n| n.contains("ANTIC") && !n.contains("HIPPY"));
+        (active, foot, self.skater.animation_input.contacts.push_speed, preparing)
+    }
+
     /// SanAnskateas addition: see `Feedback`.
     pub fn feedback(&self) -> Feedback {
         let deck = &self.physics.board.bodies()[skate_core::physics::board::BodyId::Deck.index()].rates;
@@ -662,6 +861,16 @@ impl ControllerTransport {
     }
 }
 impl InputFrame {
+    pub fn neutralize(&mut self) {
+        for packet in self.samples.iter_mut().filter_map(|sample| sample.as_mut().ok()) {
+            packet.state = skate_core::input::xbox::XboxState {
+                buttons: 0,
+                triggers: [0; 2],
+                left: [0; 2],
+                right: [0; 2],
+            };
+        }
+    }
     pub fn neutral() -> Self {
         Self {
             samples: std::array::from_fn(|_|Err(crate::input::platform::DeviceError::Disconnected)),

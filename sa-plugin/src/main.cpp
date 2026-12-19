@@ -6,6 +6,11 @@
 // with CJ frozen) -> camera -> [gameProcessEvent: we re-place CJ so nothing
 // the frame did can drift him] -> render.
 #include "plugin.h"
+#include "affine_interpolation.h"
+#include "replay_world.h"
+#include "CShadows.h"
+#include "CPointLights.h"
+#include "gesture_input.h"
 #include "common.h"
 #include "CAERadioTrackManager.h"
 #include "CAudioEngine.h"
@@ -13,6 +18,7 @@
 #include "CCamera.h"
 #include "CCarCtrl.h"
 #include "CClock.h"
+#include "CClothes.h"
 #include "CColPoint.h"
 #include "CCutsceneMgr.h"
 #include "CDraw.h"
@@ -74,6 +80,7 @@
 #include <d3dcompiler.h> // replay clip effects: types only (d3dcompiler_47.dll is loaded when first wanted)
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <cstdarg>
 #include <cstdio>
 #include <deque>
@@ -204,6 +211,7 @@ struct Config {
     int buttonStyle = 0;       // button icons: 0 auto (found at boot), 1 Xbox, 2 PlayStation
     int lockOn = 0;            // aiming on the board: 0 auto (re-locks when the crosshair rests on someone), 1 manual (only when RB is pressed)
     bool goofy = false;        // Skate 3's stance: regular (left foot forward, the default) or goofy (right)
+    int posture = 0;           // pause-menu Pose: Stiff, Slouch, Buff
 } g_cfg;
 
 float IniFloat(const wchar_t* ini, const wchar_t* key, float fallback) {
@@ -271,6 +279,8 @@ void LoadConfig() {
     g_cfg.lockOn = _wcsicmp(buf, L"manual") == 0 ? 1 : 0;
     GetPrivateProfileStringW(L"Skate", L"Stance", L"regular", buf, MAX_PATH, ini.c_str());
     g_cfg.goofy = _wcsicmp(buf, L"goofy") == 0;
+    GetPrivateProfileStringW(L"Skate", L"Pose", L"stiff", buf, MAX_PATH, ini.c_str());
+    g_cfg.posture = _wcsicmp(buf, L"slouch") == 0 ? 1 : _wcsicmp(buf, L"buff") == 0 ? 2 : 0;
 }
 
 // ---------------------------------------------------------- engine loading
@@ -301,6 +311,8 @@ const char* const kLockOnNames[] = {"AUTO", "MANUAL"};
 // Skate 3's stance (its profile's "STANCE": "Regular stance leads with the
 // left foot, goofy leads with the right"; user 2026-10-12, Regular by default).
 const char* const kStanceNames[] = {"REGULAR", "GOOFY"};
+const char* const kPostureNames[] = {"STIFF", "SLOUCH", "BUFF"};
+const wchar_t* const kPostureKeys[] = {L"stiff", L"slouch", L"buff"};
 // Placed objects kept with each save (user 2026-10-13: "Disabled" by default).
 const char* const kDisabledEnabledNames[] = {"DISABLED", "ENABLED"};
 settings_menu::Option g_menuOptions[] = {
@@ -312,6 +324,7 @@ settings_menu::Option g_menuOptions[] = {
     {"SKT_LCK", "AIM LOCK-ON", 2, false, kLockOnNames, 0},
     {"SKT_STN", "STANCE", 2, false, kStanceNames, 0},
     {"SKT_SAV", "SAVE PLACED OBJECTS", 2, false, kDisabledEnabledNames, 0},
+    {"SKT_PSE", "POSE", 3, false, kPostureNames, 0},
 };
 
 // Button icons (buttons.h): a Xbox or PlayStation look. Auto decides once:
@@ -377,11 +390,13 @@ void SyncGInputButtons() {
     Log("GInput button icons set to %s%s", want ? "PlayStation" : "Xbox", focused ? "" : " (when the game window gets focus)");
 }
 constexpr int kMenuOptions = sizeof(g_menuOptions) / sizeof(g_menuOptions[0]);
+static_assert(kMenuOptions <= 10, "Pause page needs room for Back");
 
 // Bar 1 is Skate 3's loosest trucks (0), the last its tightest (1).
 float TruckTightness(int bar) { return static_cast<float>(bar - 1) / (kTruckBars - 1); }
 
 bool SkatingNow(); // below
+bool Check(int result, const char* what);
 
 // The options into the engine (after it loads, and as they change). The
 // stance only off the board (Skate 3 changes it in its profile, never
@@ -391,6 +406,7 @@ void ApplySkateOptions() {
     g_api.set_difficulty(g_session, g_cfg.difficulty.c_str());
     g_api.set_camera(g_session, g_cfg.lowCamera ? 1 : 0);
     g_api.set_trucks(g_session, TruckTightness(g_cfg.trucks));
+    g_api.set_posture(g_session, g_cfg.posture + 1);
     if (!SkatingNow()) g_api.set_stance(g_session, g_cfg.goofy ? 1 : 0);
 }
 
@@ -405,6 +421,7 @@ void SyncMenuOptions() {
     g_menuOptions[5].value = g_cfg.lockOn;
     g_menuOptions[6].value = g_cfg.goofy ? 1 : 0;
     g_menuOptions[7].value = g_cfg.saveObjects ? 1 : 0;
+    g_menuOptions[8].value = g_cfg.posture;
 }
 
 void OnMenuOption(int option, int value) {
@@ -452,6 +469,13 @@ void OnMenuOption(int option, int value) {
         g_dropper.keep = g_cfg.saveObjects;
         WritePrivateProfileStringW(L"Skate", L"SaveObjects", g_cfg.saveObjects ? L"1" : L"0", ini.c_str());
         Log("Settings: save placed objects %s", kDisabledEnabledNames[value]);
+        return;
+    case 8:
+        g_cfg.posture = value;
+        WritePrivateProfileStringW(L"Skate", L"Pose", kPostureKeys[value], ini.c_str());
+        if (g_load.load(std::memory_order_acquire) == Load::Ready)
+            Check(g_api.set_posture(g_session, value + 1), "sk_set_posture");
+        Log("Settings: pose %s", kPostureNames[value]);
         return;
     default:
         return;
@@ -506,6 +530,69 @@ struct Skate {
     CVector underSpeed;       // as m_vecMoveSpeed
     unsigned underUntil = 0;
 } g_skate;
+
+// Menu option 0 means Off; the remaining options are the engine catalog in ID order.
+constexpr const char* kGestureNames[] = {
+    "Off", "Air Guitar", "Airplane", "Boxing", "Bruce Lee", "Check the Time", "Devil",
+    "Double Guns", "Dunno", "Finger Wag", "Fists", "Bicep Flex", "Flip Table", "Fonzie",
+    "Freedom", "Fist", "Get Away", "Get Outta Here", "Handcuffs", "High Pump",
+    "Low Pump", "Prewind", "Peace", "Point", "Raise the Roof", "Shaka", "Shrug",
+    "Point to the Sky", "Snap", "Soul Arch", "Spock", "Surf's Up", "Swing High",
+    "Swing Low", "Throw Arms", "Thumbs Down", "Wings", "Yard Sale",
+};
+constexpr int kLegacyGestures[] = {0, 25, 5, 23, 24};
+constexpr WORD kGestureButtons[] = {XINPUT_GAMEPAD_DPAD_UP, XINPUT_GAMEPAD_DPAD_DOWN,
+                                    XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT};
+
+struct BoardColor {
+    const char* name;
+    float red, green, blue;
+};
+constexpr BoardColor kBoardColors[] = {
+    {"Stock", 1.f, 1.f, 1.f},
+    {"Sunset", 1.f, 0.48f, 0.30f},
+    {"Reef", 0.30f, 0.92f, 0.88f},
+    {"Lilac", 0.77f, 0.53f, 1.f},
+    {"Charcoal", 0.42f, 0.43f, 0.47f},
+};
+
+struct ClothingPiece { const char* texture; const char* model; };
+struct Outfit {
+    const char* name;
+    ClothingPiece top, pants, shoes;
+};
+constexpr Outfit kOutfits[] = {
+    {"Session outfit", {}, {}, {}},
+    {"Street", {"tshirtwhite", "tshirt"}, {"jeansdenim", "jeans"}, {"sneakerbincblk", "sneaker"}},
+    {"Park", {"hoodyAgreen", "hoodyA"}, {"tracktrwhstr", "tracktr"}, {"sneakerprowht", "sneaker"}},
+    {"Night", {"hoodyAblack", "hoodyA"}, {"tracktrblue", "tracktr"}, {"sneakerheatblk", "sneaker"}},
+};
+
+enum KitRow { GestureUp, GestureDown, GestureLeft, GestureRight, SkaterOutfit, DeckColor, WheelColor, KitRows };
+constexpr const char* kKitRows[] = {"D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right",
+                                    "Skater outfit", "Deck color", "Wheel color"};
+constexpr const wchar_t* kKitKeys[] = {L"GestureUp", L"GestureDown", L"GestureLeft", L"GestureRight", nullptr, L"Deck", L"Wheels"};
+constexpr const wchar_t* kLegacyGestureKeys[] = {L"Up", L"Down", L"Left", L"Right"};
+constexpr int kKitChoices[] = {std::size(kGestureNames), std::size(kGestureNames), std::size(kGestureNames),
+    std::size(kGestureNames), std::size(kOutfits), std::size(kBoardColors), std::size(kBoardColors)};
+
+struct SkateKit {
+    int choice[KitRows] = {kLegacyGestures[1], kLegacyGestures[2], kLegacyGestures[3], kLegacyGestures[4], 0, 0, 0};
+    int row = GestureUp;
+    bool open = false;
+    WORD buttons = 0;
+    bool gesturePressed = false;
+    int previewRow = -1;
+    ULONGLONG previewAt = 0;
+    int publishedGesture = -1;
+    bool previewStarted = false;
+    CPedClothesDesc* clothes = nullptr;
+    unsigned int originalModels[3] = {};
+    unsigned int originalTextures[3] = {};
+    bool clothesSaved = false;
+    std::string note;
+    ULONGLONG noteUntil = 0;
+} g_kit;
 
 bool SkatingNow() {
     return g_skate.active;
@@ -1414,12 +1501,13 @@ struct BoneMap {
     const char* skateChild;
 };
 
-// Neck, head and fingers ride on their parents, as in the mashup.
+// CJ's shared finger joints follow the wrist and curl into board grips.
 constexpr BoneMap kBoneMap[] = {
     {1, "HIPS", 3, "SPINE"},
     {2, "HIPS", 3, "SPINE"},
     {3, "SPINE", 4, "SPINE2"},
     {4, "SPINE2", 5, "NECK"},
+    {5, "NECK", -1, nullptr},
     {21, "RIGHTSHOULDER", 22, "RIGHTARM"},
     {22, "RIGHTARM", 23, "RIGHTFOREARM"},
     {23, "RIGHTFOREARM", 24, "RIGHTHAND"},
@@ -1470,6 +1558,9 @@ CVector g_bindArm[2][6][4];
 CVector g_bindSpine[5][4]; // the same for the pelvis, spine, spine1, neck and head (ids 1-5)
 CVector g_bindBone[64][4]; // every bone with an id under 64 (Hall of Meat's X-ray fits Skate's bones by them)
 bool g_haveBindBone[64] = {};
+
+void CaptureSoles(RpHAnimHierarchy* h, RpSkin* skin, RpGeometry* geometry);
+void ApplyFootContacts(RwMatrix* pose, double poseTime, const float pushContact[2]);
 
 bool SetupRig(CPlayerPed* ped) {
     RpClump* clump = ped->m_pRwClump;
@@ -1532,6 +1623,7 @@ bool SetupRig(CPlayerPed* ped) {
         }
     }
     if (!Check(g_api.rig_setup(g_session, bones.data(), static_cast<uint32_t>(n), g_cfg.rigFacing), "sk_rig_setup")) return false;
+    CaptureSoles(h, skin, RpAtomicGetGeometry(atomic));
     g_rig.clump = clump;
     g_rig.bones = n;
     g_rig.ready = true;
@@ -1541,6 +1633,31 @@ bool SetupRig(CPlayerPed* ped) {
     float q[4] = {0.f, 0.f, 0.f, 1.f};
     g_api.rig_facing(g_session, q);
     Log("Rig: %d bones, %d follow the skater; facing quaternion %.3f %.3f %.3f %.3f", n, mapped, q[0], q[1], q[2], q[3]);
+    Log("Rig body: fat %.3f muscle %.3f", CStats::GetStatValue(21), CStats::GetStatValue(23));
+    if (ped->m_pPlayerData && ped->m_pPlayerData->m_pPedClothesDesc) {
+        const auto& clothes = *ped->m_pPlayerData->m_pPedClothesDesc;
+        Log("Rig clothes body: fat %.3f muscle %.3f torso model %08x texture %08x", clothes.m_fFatStat, clothes.m_fMuscleStat,
+            clothes.m_anModelKeys[0], clothes.m_anTextureKeys[0]);
+    }
+    // Opt-in dump of the actual merged first atomic, not an assumed archive asset.
+    if (const char* path = std::getenv("SK_RIG_MESH_FILE")) {
+        if (FILE* f = std::fopen(path, "w")) {
+            auto* geometry = RpAtomicGetGeometry(atomic);
+            const auto* vertices = RpMorphTargetGetVertices(RpGeometryGetMorphTarget(geometry, 0));
+            const auto* weights = RpSkinGetVertexBoneWeights(skin);
+            const auto* indices = RpSkinGetVertexBoneIndices(skin);
+            for (int i = 0; i < n; ++i) {
+                std::fprintf(f, "bone,%d,%d,%d", i, h->pNodeInfo[i].nodeID, bones[i].parent);
+                for (float v : bones[i].bind) std::fprintf(f, ",%.9g", v);
+                std::fprintf(f, "\n");
+            }
+            for (int i = 0; vertices && weights && indices && i < RpGeometryGetNumVertices(geometry); ++i) {
+                const auto& v = vertices[i]; const auto& w = weights[i];
+                std::fprintf(f, "vertex,%d,%.9g,%.9g,%.9g,%u,%.9g,%.9g,%.9g,%.9g\n", i, v.x, v.y, v.z, indices[i], w.w0, w.w1, w.w2, w.w3);
+            }
+            std::fclose(f);
+        }
+    }
     for (int i = 0; i < n; i++) {
         const SkRigBone& b = bones[i];
         Log("  bone %2d id %3d parent %2d %-14s bind at %6.3f %6.3f %6.3f", i, h->pNodeInfo[i].nodeID, b.parent,
@@ -3640,19 +3757,12 @@ bool HomTrace() {
     return HomEnv("SK_HOM_TRACE", v, sizeof v) && v[0] != '0';
 }
 
-// A hit counted in this bail; the first break starts the slow motion and the X-ray.
+// Record broken bones without starting the slow motion or X-ray.
 void HomRecord(int k, float lost, float before, int steps = 1) {
     if (lost <= g_hom.worst[k]) return;
     if (lost >= kHomBreak && g_hom.worst[k] < kHomBreak) {
         if (steps > 1) Log("Hall of Meat: %s broken (lost %.1f of %.1f m/s in %d steps)", kHomBones[k].name, lost, before, steps);
         else Log("Hall of Meat: %s broken (lost %.1f of %.1f m/s in a step)", kHomBones[k].name, lost, before);
-        if (!g_hom.xrayFrom) {
-            g_hom.xrayFrom = GetTickCount64();
-            if (!g_testCamera.on && !g_hom.slowing) {
-                g_hom.savedScale = CTimer::ms_fTimeScale;
-                g_hom.slowing = true, g_hom.slowFrom = g_hom.xrayFrom;
-            }
-        }
     }
     g_hom.worst[k] = lost;
 }
@@ -3885,14 +3995,14 @@ void HomTrack(RpHAnimHierarchy* h, RwMatrix* m) {
 // (its input.cfg "Manual Replay definitions"): A play/stop, RT / LT forward /
 // back (pressure = speed), RB / LB a frame, D-pad right/left the next /
 // previous camera; B (or BACK) closes it.
-constexpr int kReplayBones = 64, kReplayJoints = 48, kReplayCars = 24;
-constexpr float kReplayCarRange = 60.f;  // m: the cars kept round him
+constexpr int kReplayBones = 64, kReplayJoints = 48, kReplayCars = 64;
+constexpr float kReplayCarRange = 90.f;  // m: the cars kept round him
 constexpr float kReplayFrozen = 0.001f;  // GTA's clock while a replay shows (its world holds still)
 // Peds (option B part 2, user 2026-10-12): the nearest on foot, each with
 // where it stood and GTA's animations on it (exact times: GTA's own replay
 // rounds them to 16 ms, choppy in slow motion).
-constexpr int kReplayPeds = 32, kReplayPedAnims = 4;
-constexpr size_t kReplayStandIns = 24; // at most made for peds GTA deleted before the replay opened
+constexpr int kReplayPeds = 96, kReplayPedAnims = 4;
+constexpr size_t kReplayStandIns = 96; // at most made for peds GTA deleted before the replay opened
 struct ReplayPedAnim {
     int16_t id = 0;
     uint8_t group = 0;
@@ -3901,6 +4011,7 @@ struct ReplayPedAnim {
 struct ReplayPed {
     int ref = -1;
     int16_t model = -1;     // (a stand-in is made of these if GTA deletes the ped before the replay opens)
+    bool visible = true;
     uint8_t type = 0;       // ePedType
     float matrix[12];
     uint8_t anims = 0;
@@ -3922,17 +4033,43 @@ struct ReplayFire {
     CVector pos;
     void* look = nullptr;   // its effect's blueprint ("fire", "fire_med", "fire_large")
 };
+struct ShoeGroundContact {
+    float weight = 0.f;
+    CVector point{0.f,0.f,0.f}, axis{0.f,0.f,1.f}, plane{0.f,0.f,1.f};
+};
+ShoeGroundContact g_shoeGroundContacts[2];
+constexpr unsigned kReplayCigaretteLimit=96;
+
+struct ReplayCigarettePoint {
+    uintptr_t slot;
+    float xyz[3];
+};
+
+struct ReplayCigaretteSnapshot {
+    bool recorded=false;
+    unsigned count=0;
+    ReplayCigarettePoint points[kReplayCigaretteLimit]{};
+};
+
 struct ReplayFrame {
+    ReplayCigaretteSnapshot cigarette{};
     unsigned long long tick = 0;
     float ped[12] = {};                   // CJ's matrix: right, forward, up, position
     uint8_t bones = 0, joints = 0, cars = 0;
     float bone[kReplayBones][12];         // his bones as drawn: right, up, at, position
     float joint[kReplayJoints][12];       // the board's joints (affine part of sk_board_joints)
     int carRef[kReplayCars];
+    int16_t carModel[kReplayCars];
+    uint8_t carColour[kReplayCars][4];
+    bool carVisible[kReplayCars];
     float car[kReplayCars][12];           // their matrices, as `ped`
     // Step 5: what the sounds follow (UpdateSounds), Hall of Meat's hits and
     // X-ray (ms since it showed, -1 none), and GTA's clock (its slow motion).
     SkFeedback feedback{};
+    SkPushState push{};
+    ShoeGroundContact groundContact[2];
+    int gripJoint = -1;
+    float grips[14]{};
     bool haveFeedback = false;
     float worst[kHomCount] = {};
     int xrayMs = -1;
@@ -3943,13 +4080,14 @@ struct ReplayFrame {
     int gunModel = -1;      // -1: none drawn
     GunLook gun;
     uint8_t flash[2] = {};
-    uint8_t npcs = 0;       // peds round him (not CJ, not in cars)
+    uint8_t npcs = 0;       // peds round him, including vehicle occupants
     ReplayPed npc[kReplayPeds];
     uint8_t projectiles = 0; // rockets, grenades... in flight round him
     ReplayProjectile projectile[kReplayProjectiles];
     uint8_t fires = 0;
     ReplayFire fire[kReplayFires];
 };
+void ReplayFitContacts(RpHAnimHierarchy* h, RwMatrix* m, const ReplayFrame& a, const ReplayFrame& b, float w);
 // A shot's effects (user 2026-10-12, option B part 1: "the guns also do not
 // fire properly" in replays): what Shoot made, made again at its tick.
 enum { kShotGun, kShotTrace, kShotImpact, kShotBoom, kShotKinds }; // kShotBoom: an explosion (anyone's: weapon = its type, a = where, smoke = its sound)
@@ -4035,6 +4173,8 @@ struct ReplayFx {
 
 struct ReplayCar {
     int ref;
+    int recRef = -1;
+    bool standIn = false;
     float matrix[12];
     CVector move, turn;
     bool visible = true;
@@ -4169,6 +4309,8 @@ void ReplayRecord(CPed* ped, RpHAnimHierarchy* h, RwMatrix* m) {
     if (r.count < cap) r.count++;
     else r.oldest = (r.oldest + 1) % cap;
     f.tick = tick;
+    f.cigarette.recorded=false;
+    f.cigarette.count=0;
     for (auto it = r.shots.rbegin(); it != r.shots.rend() && !it->tick; ++it) it->tick = tick; // this tick's shots
     unsigned long long oldest = r.frames[r.oldest].tick;
     while (!r.shots.empty() && r.shots.front().tick && r.shots.front().tick < oldest) r.shots.pop_front(); // older than the recording
@@ -4190,6 +4332,10 @@ void ReplayRecord(CPed* ped, RpHAnimHierarchy* h, RwMatrix* m) {
         }
     }
     f.haveFeedback = g_api.feedback(g_session, &f.feedback) == 0;
+    g_api.push_state(g_session, &f.push);
+    std::copy(g_shoeGroundContacts, g_shoeGroundContacts + 2, f.groundContact);
+    f.gripJoint = ped->m_aWeapons[ped->m_nSelectedWepSlot].m_eWeaponType == WEAPONTYPE_UNARMED && g_skitch.grab <= 0.f
+        ? g_api.replay_grips(g_session, f.grips) : -1;
     std::copy(g_hom.worst, g_hom.worst + kHomCount, f.worst);
     f.xrayMs = g_hom.xrayFrom ? static_cast<int>(std::min<ULONGLONG>(GetTickCount64() - g_hom.xrayFrom, 100000)) : -1;
     f.timeScale = CTimer::ms_fTimeScale;
@@ -4204,20 +4350,32 @@ void ReplayRecord(CPed* ped, RpHAnimHierarchy* h, RwMatrix* m) {
     for (int k = 0; k < 2; k++) f.flash[k] = static_cast<uint8_t>(slots[k] <= 0 || blendStart <= 0 ? 0 : std::min(255, 350 * slots[k] / blendStart));
     f.cars = 0;
     CVector at = ped->GetPosition();
-    for (int i = 0; CPools::ms_pVehiclePool && i < CPools::ms_pVehiclePool->m_nSize && f.cars < kReplayCars; i++) {
-        CVehicle* car = CPools::ms_pVehiclePool->GetAt(i);
-        if (!car || !car->m_matrix || (car->GetPosition() - at).Magnitude() > kReplayCarRange) continue;
-        f.carRef[f.cars] = CPools::GetVehicleRef(car);
-        CopyMatrix(*car->m_matrix, f.car[f.cars]);
-        f.cars++;
+    static std::vector<std::pair<float, CVehicle*>> traffic;
+    traffic.clear();
+    for (int i=0; CPools::ms_pVehiclePool && i<CPools::ms_pVehiclePool->m_nSize; ++i) {
+        CVehicle* car=CPools::ms_pVehiclePool->GetAt(i);
+        if (!car || !car->m_matrix) continue;
+        float d=(car->GetPosition()-at).Magnitude();
+        if (d<=kReplayCarRange) traffic.push_back({d,car});
     }
-    // The peds on foot round him, nearest first: where, and GTA's animations
+    std::sort(traffic.begin(),traffic.end(),[](const auto& a,const auto& b){return a.first<b.first;});
+    for (const auto& n:traffic) {
+        if(f.cars==kReplayCars) break;
+        CVehicle* car=n.second; int k=f.cars++;
+        f.carRef[k]=CPools::GetVehicleRef(car);
+        f.carModel[k]=static_cast<int16_t>(car->m_nModelIndex);
+        f.carVisible[k]=car->bIsVisible;
+        const uint8_t colours[]={car->m_nPrimaryColor,car->m_nSecondaryColor,car->m_nTertiaryColor,car->m_nQuaternaryColor};
+        std::copy(colours,colours+4,f.carColour[k]);
+        CopyMatrix(*car->m_matrix,f.car[k]);
+    }
+    // Peds and vehicle occupants round him, nearest first: where, and GTA's animations
     // on each (the most blended kReplayPedAnims).
     static std::vector<std::pair<float, CPed*>> around; // ("near" is a Windows macro)
     around.clear();
     for (int i = 0; CPools::ms_pPedPool && i < CPools::ms_pPedPool->m_nSize; i++) {
         CPed* p = CPools::ms_pPedPool->GetAt(i);
-        if (!p || p == ped || !p->m_matrix || !p->m_pRwClump || p->bInVehicle) continue;
+        if (!p || p == ped || !p->m_matrix || !p->m_pRwClump) continue;
         float d = (p->GetPosition() - at).Magnitude();
         if (d <= kReplayCarRange) around.push_back({d, p});
     }
@@ -4229,6 +4387,7 @@ void ReplayRecord(CPed* ped, RpHAnimHierarchy* h, RwMatrix* m) {
     for (const auto& n : around) {
         ReplayPed& rp = f.npc[f.npcs++];
         rp.ref = CPools::GetPedRef(n.second);
+        rp.visible = n.second->bIsVisible;
         rp.model = static_cast<int16_t>(n.second->m_nModelIndex), rp.type = static_cast<uint8_t>(n.second->m_nPedType);
         CopyMatrix(*n.second->m_matrix, rp.matrix);
         rp.anims = 0;
@@ -4311,6 +4470,11 @@ void Lerp12(const float* a, const float* b, float w, float* out) {
     for (int k = 0; k < 12; k++) out[k] = a[k] + (b[k] - a[k]) * w;
 }
 
+void ReplayRoot(const float* a,const float* b,float w,double ticks,float* out) {
+    if (!b || !skate_replay::Continuous(a,b,ticks,g_replayPeriod)) std::copy(a,a+12,out);
+    else skate_render::ReplayAffine12(a,b,w,out);
+}
+
 // His bones in a replay (ApplyRig): the recorded pose, blended between ticks.
 void ReplayPoseCJ(RpHAnimHierarchy* h, RwMatrix* m) {
     const ReplayFrame *a, *b;
@@ -4319,13 +4483,14 @@ void ReplayPoseCJ(RpHAnimHierarchy* h, RwMatrix* m) {
     int n = std::min({h->numNodes, static_cast<int>(a->bones), static_cast<int>(b->bones)});
     for (int i = 0; i < n; i++) {
         float c[12];
-        Lerp12(a->bone[i], b->bone[i], w, c);
+        skate_render::ReplayAffine12(a->bone[i], b->bone[i], w, c);
         m[i].right = {c[0], c[1], c[2]};
         m[i].up = {c[3], c[4], c[5]};
         m[i].at = {c[6], c[7], c[8]};
         m[i].pos = {c[9], c[10], c[11]};
         m[i].flags &= ~0x00020000u;
     }
+    ReplayFitContacts(h, m, *a, *b, w);
 }
 
 // The replay's own copies of the guns he held (GTA's weapon object is only the
@@ -4477,6 +4642,1745 @@ void SetMatrix(CMatrix& m, const float* c) {
     m.GetPosition() = CVector(c[9], c[10], c[11]);
 }
 
+// Relaxed cruising silhouette, fitted to CJ's own segment lengths. This is
+// render-only; supported ankles and the native deck remain in place.
+void RelaxRidingPose(CPed* ped, RpHAnimHierarchy* h, RwMatrix* m, double poseTime) {
+    static double lastTime = 0.0;
+    static float blend = 0.f;
+    const auto tick = g_skate.pose.tick;
+    if (poseTime < lastTime) blend = 0.f;
+    const float dt = static_cast<float>(std::clamp(poseTime - lastTime, 0.0, 12.0));
+    lastTime = poseTime;
+    float support[5] = {};
+    SkPushState push{};
+    float arms[18] = {};
+    g_api.rig_debug(g_session, arms, 18);
+    const bool grounded = std::strcmp(g_api.state(g_session), "PhysicsGround") == 0 &&
+        g_api.foot_support(g_session, support) == 0 && arms[6] <= 0.01f && arms[15] <= 0.01f &&
+        g_api.character_gesture(g_session) < 0 && g_skitch.grab <= 0.f &&
+        ped->m_aWeapons[ped->m_nSelectedWepSlot].m_eWeaponType == WEAPONTYPE_UNARMED;
+    if (!grounded) { blend = 0.f; return; }
+    const bool cruising = g_api.push_state(g_session, &push) == 0 && !push.active &&
+        support[0] > 0.99f && support[1] > 0.99f;
+    blend = std::clamp(blend + (cruising ? dt / 12.f : -dt / 6.f), 0.f, 1.f);
+    char baseline[8] = {};
+    if (TestRunning() && GetEnvironmentVariableA("SK_TEST_RIDING_BASELINE", baseline, sizeof baseline) && baseline[0]=='1') return;
+    auto id = [&](int b) { return RpHAnimIDGetIndex(h,b); };
+    auto at = [&](int i) { return CVector(m[i].pos.x,m[i].pos.y,m[i].pos.z); };
+    int legs[2][4] = {{id(41),id(42),id(43),id(44)}, {id(51),id(52),id(53),id(54)}};
+    int left[5] = {id(32),id(33),id(34),id(35),id(36)};
+    int right[5] = {id(22),id(23),id(24),id(25),id(26)};
+    if (id(2)<0 || left[0]<0 || right[0]<0) return;
+    for (auto& leg:legs) for (int b:leg) if(b<0) return;
+    CVector up = Normalised(CVector(support[2],support[3],support[4]),CVector(0.f,0.f,1.f));
+    CVector across = Normalised(at(right[0])-at(left[0]),CVector(1.f,0.f,0.f));
+    CVector front = Normalised(Cross(up,across),CVector(0.f,1.f,0.f));
+    // Native crouches already provide their own flexion. Fade this addition
+    // away by 70 degrees rather than adding another crouch to ollie prep.
+    float bend = 0.f;
+    for (auto& leg:legs) {
+        CVector a=Normalised(at(leg[1])-at(leg[0]),-up), b=Normalised(at(leg[2])-at(leg[1]),-up);
+        bend=std::fmax(bend,std::acos(std::clamp(Dot(a,b),-1.f,1.f)));
+    }
+    float w=blend*blend*(3.f-2.f*blend)*std::clamp((1.22f-bend)/0.35f,0.f,1.f);
+    static unsigned long long logged=0;
+    if(TestRunning()&&(tick<logged||tick>=logged+60)) {Log("Riding relax: tick %llu blend %.3f bend %.2f weight %.3f",tick,blend,bend*180.f/kPi,w);logged=tick;}
+    if(w<=0.f) return;
+    RwMatrix feet[2][2]; CVector ankles[2], poles[2]; float lengths[2][2];
+    for(int k=0;k<2;++k) {
+        ankles[k]=at(legs[k][2]); feet[k][0]=m[legs[k][2]]; feet[k][1]=m[legs[k][3]];
+        lengths[k][0]=(at(legs[k][1])-at(legs[k][0])).Magnitude();
+        lengths[k][1]=(at(legs[k][2])-at(legs[k][1])).Magnitude();
+        poles[k]=Normalised(at(legs[k][1])-(at(legs[k][0])+ankles[k])*0.5f,front);
+    }
+    CVector shift=(-up*0.065f-front*0.02f)*w;
+    for(int i=0;i<h->numNodes;++i) {
+        int b=h->pNodeInfo[i].nodeID;
+        if(b==0) continue;
+        m[i].pos.x+=shift.x; m[i].pos.y+=shift.y; m[i].pos.z+=shift.z;
+    }
+    for(int k=0;k<2;++k) {
+        SolveLimb(m,legs[k],4,-1,ankles[k],poles[k]);
+        CVector delta=at(legs[k][2])-ankles[k];
+        for(int j=0;j<2;++j) {m[legs[k][2+j]]=feet[k][j];auto& p=m[legs[k][2+j]].pos;p.x+=delta.x;p.y+=delta.y;p.z+=delta.z;}
+        if(TestRunning()&&tick==logged) Log("Riding fit: side %d ankle error %.6f segment error %.6f",k,delta.Magnitude(),
+            std::fmax(std::fabs((at(legs[k][1])-at(legs[k][0])).Magnitude()-lengths[k][0]),
+                      std::fabs((at(legs[k][2])-at(legs[k][1])).Magnitude()-lengths[k][1])));
+    }
+    // A small forward torso inclination keeps the hips back over the deck.
+    std::vector<int> upper;
+    for(int i=0;i<h->numNodes;++i) {
+        int b=h->pNodeInfo[i].nodeID;
+        if((b>=2&&b<=8)||(b>=21&&b<=36)||b==301||b==302) upper.push_back(i);
+    }
+    TurnBones(m,upper.data(),static_cast<int>(upper.size()),at(id(2)),up,Normalised(up+front*0.09f,up),w);
+    for(int side=0;side<2;++side) {
+        int* arm=side?right:left;
+        if(std::any_of(arm,arm+5,[](int b){return b<0;})) continue;
+        CVector outward=across*(side?1.f:-1.f);
+        CVector from=Normalised(at(arm[1])-at(arm[0]),-up);
+        CVector to=Normalised(-up+outward*0.10f+front*0.035f,-up);
+        int helper=id(side?301:302);
+        if(helper>=0) TurnBones(m,&helper,1,at(arm[0]),from,to,w);
+        TurnBones(m,arm,5,at(arm[0]),from,to,w);
+        TurnBones(m,arm+1,4,at(arm[1]),Normalised(at(arm[2])-at(arm[1]),-up),Normalised(-up+front*0.22f+outward*0.06f,-up),w);
+    }
+}
+
+// Ground anticipation: hinge the upper body at the lower spine, leaving
+// pelvis, leg lengths and shoe targets to the native crouch/contact solvers.
+void PreparePopPose(CPed* ped, RpHAnimHierarchy* h, RwMatrix* m) {
+    static unsigned long long lastTick=0,logged=0;
+    static float blend=0.f;
+    auto tick=g_skate.pose.tick;
+    if(tick<lastTick)blend=0.f;
+    float step=static_cast<float>(std::min<unsigned long long>(tick>=lastTick?tick-lastTick:0,6))/6.f;
+    lastTick=tick;
+    int preparing=g_api.preparing_pop(g_session);
+    if(preparing<0)return;
+    const char* state=g_api.state(g_session);
+    bool allowed=std::strcmp(state,"PhysicsGround")==0||std::strcmp(state,"GroundAnimation")==0||
+        std::strcmp(state,"KnownAir")==0||std::strcmp(state,"PhysicsAir")==0;
+    float debug[18]={};g_api.rig_debug(g_session,debug,18);
+    if(!allowed||g_skitch.grab>0.f||g_api.character_gesture(g_session)>=0||debug[6]>0.01f||debug[15]>0.01f||
+        ped->m_aWeapons[ped->m_nSelectedWepSlot].m_eWeaponType!=WEAPONTYPE_UNARMED){blend=0.f;return;}
+    auto id=[&](int b){return RpHAnimIDGetIndex(h,b);};
+    auto at=[&](int b){return CVector(m[b].pos.x,m[b].pos.y,m[b].pos.z);};
+    int spine=id(3),chest=id(4),left=id(32),right=id(22);
+    int legs[2][3]={{id(41),id(42),id(43)},{id(51),id(52),id(53)}};
+    if(spine<0||chest<0||left<0||right<0)return;
+    float bend=0.f;
+    for(auto& leg:legs){for(int b:leg)if(b<0)return;
+        auto a=Normalised(at(leg[1])-at(leg[0]),CVector(0.f,0.f,-1.f));
+        auto b=Normalised(at(leg[2])-at(leg[1]),a);
+        bend=std::fmax(bend,std::acos(std::clamp(Dot(a,b),-1.f,1.f)));}
+    float target=preparing?std::clamp((bend-0.85f)/1.10f,0.f,1.f):0.f;
+    blend+=std::clamp(target-blend,-step,step);
+    char baseline[8]={};if(TestRunning()&&GetEnvironmentVariableA("SK_TEST_PREPOP_BASELINE",baseline,sizeof baseline)&&baseline[0]=='1')return;
+    if(blend<=0.f)return;
+    float support[5]={};if(g_api.foot_support(g_session,support)!=0)return;
+    CVector up=Normalised(CVector(support[2],support[3],support[4]),CVector(0.f,0.f,1.f));
+    CVector across=at(right)-at(left);across=Normalised(across-up*Dot(across,up),CVector(1.f,0.f,0.f));
+    CVector front=Normalised(Cross(up,across),CVector(0.f,1.f,0.f));
+    CVector body=Normalised(at(chest)-at(spine),up);
+    float before=std::atan2(Dot(body,front),Dot(body,up));
+    float extra=std::clamp(55.f*kPi/180.f-before,0.f,30.f*kPi/180.f)*blend;
+    CVector desired=Normalised(TurnAbout(body,-across,std::cos(extra),std::sin(extra)),body);
+    std::vector<int> upper;
+    for(int i=0;i<h->numNodes;++i){int b=h->pNodeInfo[i].nodeID;if((b>=3&&b<=8)||(b>=21&&b<=36)||b==301||b==302)upper.push_back(i);}
+    TurnBones(m,upper.data(),static_cast<int>(upper.size()),at(spine),body,desired,1.f);
+    if(TestRunning()&&(tick<logged||tick>=logged+15)) {Log("Pre-pop lean: tick %llu preparing %u blend %.3f knee %.2f torso %.2f -> %.2f degrees",tick,static_cast<unsigned>(preparing),blend,bend*180.f/kPi,before*180.f/kPi,(before+extra)*180.f/kPi);logged=tick;}
+}
+
+void CurlSkateGrip(CPed* ped, RpHAnimHierarchy* h, RwMatrix* m) {
+    if (ped->m_aWeapons[ped->m_nSelectedWepSlot].m_eWeaponType != WEAPONTYPE_UNARMED ||
+        g_api.character_gesture(g_session) >= 0) return;
+    float arms[18]{};
+    if (g_api.rig_debug(g_session, arms, std::size(arms)) < static_cast<int>(std::size(arms))) return;
+    const float twoHands=std::min(arms[6],arms[15]);
+    for (int side = 0; side < 2; ++side) {
+        int id = side == 0 ? 32 : 22; // skate_ffi reports the left arm first
+        int chain[5] = {RpHAnimIDGetIndex(h, id), RpHAnimIDGetIndex(h, id + 1),
+                        RpHAnimIDGetIndex(h, id + 2), RpHAnimIDGetIndex(h, id + 3),
+                        RpHAnimIDGetIndex(h, id + 4)};
+        if (chain[2] >= 0) CurlFingers(m, chain, 0.65f+0.14f*twoHands, 0.55f+0.12f*twoHands, arms[side * 9 + 6]);
+    }
+}
+
+static std::vector<RwMatrix> g_nativeShadowPose;
+static RpClump* g_nativeShadowClump = nullptr;
+static CPed* g_nativeShadowPed = nullptr;
+static unsigned g_nativeShadowFrame = ~0u;
+static CVector g_nativeShadowPosition(0.f,0.f,0.f);
+static bool g_nativeShadowCapturing = false;
+
+static void CacheNativeShadowPose(
+    CPed* ped,
+    RpHAnimHierarchy* h,
+    const RwMatrix* matrices
+) {
+    if(g_nativeShadowCapturing ||
+        !ped || !h || !matrices ||
+        h->numNodes<=0 || h->numNodes>256)
+        return;
+
+    g_nativeShadowPose.assign(
+        matrices,
+        matrices+h->numNodes
+    );
+
+    g_nativeShadowPed=ped;
+    g_nativeShadowClump=ped->m_pRwClump;
+    g_nativeShadowFrame=CTimer::m_FrameCounter;
+    g_nativeShadowPosition=ped->GetPosition();
+}
+
+static void SubmitNativeBoardShadow(
+    CPed* ped,CRealTimeShadow* shadow
+);
+
+static bool CaptureBoardWithNativeClump(
+    CPed* ped,
+    CRealTimeShadow* shadow,
+    RwTexture*& texture
+);
+
+static bool PrepareReplayNativeBoardPose(CPed* ped);
+static void ClearReplayNativeBoardPose();
+
+static RwTexture* ReplayNativeShadowUpdate(
+    CRealTimeShadow* shadow,CPed* ped
+) {
+    if(!shadow)return nullptr;
+
+    if(g_nativeShadowCapturing ||
+        !g_skate.active ||
+        !g_cfg.animate ||
+        !g_rig.ready ||
+        !ped ||
+        shadow->m_pOwner!=ped ||
+        !ped->m_pRwClump ||
+        ped->m_pRwClump!=g_rig.clump)
+        return shadow->Update();
+
+    // Never reuse the final live gameplay pose in replay.
+    g_nativeShadowPose.clear();
+
+    const ReplayFrame *a,*b;
+    float w;
+
+    const double tick=ReplayTick();
+
+    if(!ReplayFramesAt(tick,a,b,w))
+        return shadow->Update();
+
+    auto* h=GetAnimHierarchyFromSkinClump(
+        ped->m_pRwClump
+    );
+
+    if(!h ||
+        h->numNodes<=0 ||
+        h->numNodes>256 ||
+        a->bones<h->numNodes ||
+        b->bones<h->numNodes)
+        return shadow->Update();
+
+    auto* matrices=RpHAnimHierarchyGetMatrixArray(h);
+
+    if(!matrices)return shadow->Update();
+
+    // Confirm GTA has positioned CJ at the recorded root.
+    float root[12];
+
+    Lerp12(a->ped,b->ped,w,root);
+
+    const CVector recordedPosition(
+        root[9],root[10],root[11]
+    );
+
+    const float rootError=
+        (ped->GetPosition()-recordedPosition).Magnitude();
+
+    if(!std::isfinite(rootError) || rootError>0.25f) {
+        static DWORD lastMismatch=0;
+        const DWORD now=GetTickCount();
+
+        if(now-lastMismatch>=2000) {
+            lastMismatch=now;
+
+            Log(
+                "NativeReplayShadow rootMismatch=%.3f tick=%.3f",
+                rootError,tick
+            );
+        }
+
+        return shadow->Update();
+    }
+
+    // Preserve GTA's animation matrices.
+    std::vector<RwMatrix> original(
+        matrices,
+        matrices+h->numNodes
+    );
+
+    // Reconstruct the exact recorded character pose.
+    ReplayPoseCJ(h,matrices);
+
+    const unsigned previousIntensity=
+        shadow->m_nIntensity;
+
+    shadow->m_nIntensity=100;
+
+    static DWORD lastFadeReport=0;
+    const DWORD fadeNow=GetTickCount();
+
+    if(fadeNow-lastFadeReport>=1000) {
+        lastFadeReport=fadeNow;
+
+        Log(
+            "ReplayShadowFade before=%u after=%u tick=%.3f",
+            previousIntensity,
+            static_cast<unsigned>(shadow->m_nIntensity),
+            ReplayTick()
+        );
+    }
+
+    // Reconstruct the recorded board rather than live joints.
+    const bool boardReady=
+        PrepareReplayNativeBoardPose(ped);
+
+    g_nativeShadowCapturing=true;
+
+    RwTexture* texture=nullptr;
+
+    bool boardCaptured=false;
+
+    if(boardReady) {
+        boardCaptured=CaptureBoardWithNativeClump(
+            ped,shadow,texture
+        );
+    }
+
+    if(!boardCaptured)
+        texture=shadow->Update();
+
+    g_nativeShadowCapturing=false;
+
+    std::copy(
+        original.begin(),
+        original.end(),
+        matrices
+    );
+
+    // Do not let recorded board positions leak into live play.
+    ClearReplayNativeBoardPose();
+
+    static DWORD lastReport=0;
+    const DWORD now=GetTickCount();
+
+    char trace[8]={};
+
+    if(GetEnvironmentVariableA(
+        "SK_SHADOW_TRACE",trace,sizeof trace
+    ) && trace[0]=='1' &&
+        now-lastReport>=2000)
+    {
+        lastReport=now;
+
+        Log(
+            "NativeReplayShadow tick=%.3f bones=%d board=%d rootError=%.3f texture=%d",
+            tick,
+            h->numNodes,
+            boardCaptured?1:0,
+            rootError,
+            texture?1:0
+        );
+    }
+
+    return texture;
+}
+
+static RwTexture* __fastcall NativeShadowUpdateHook(
+    CRealTimeShadow* shadow,
+    void*
+) {
+    if(!shadow)return nullptr;
+
+    auto* ped=g_skate.ped;
+
+    if(g_replay.active)
+        return ReplayNativeShadowUpdate(shadow,ped);
+
+    if(g_nativeShadowCapturing ||
+        !g_skate.active ||
+        !g_cfg.animate ||
+        !g_rig.ready ||
+        g_replay.active ||
+        !ped ||
+        shadow->m_pOwner!=ped ||
+        g_nativeShadowPed!=ped ||
+        ped->m_pRwClump!=g_nativeShadowClump ||
+        g_nativeShadowPose.empty())
+    {
+        return shadow->Update();
+    }
+
+    const unsigned age=
+        CTimer::m_FrameCounter-g_nativeShadowFrame;
+
+    if(age>3)return shadow->Update();
+
+    auto* h=GetAnimHierarchyFromSkinClump(
+        ped->m_pRwClump
+    );
+
+    if(!h ||
+        h->numNodes!=static_cast<int>(
+            g_nativeShadowPose.size()
+        ))
+        return shadow->Update();
+
+    auto* matrices=RpHAnimHierarchyGetMatrixArray(h);
+
+    if(!matrices)return shadow->Update();
+
+    const CVector shift=
+        ped->GetPosition()-g_nativeShadowPosition;
+
+    const float distance=shift.Magnitude();
+
+    if(!std::isfinite(distance) || distance>4.f)
+        return shadow->Update();
+
+    // Preserve the skeleton GTA supplied.
+
+    std::vector<RwMatrix> original(
+        matrices,
+        matrices+h->numNodes
+    );
+
+    // Publish the last completed skating pose at
+    // the character's current world position.
+
+    for(int i=0;i<h->numNodes;++i) {
+        matrices[i]=g_nativeShadowPose[i];
+
+        matrices[i].pos.x+=shift.x;
+        matrices[i].pos.y+=shift.y;
+        matrices[i].pos.z+=shift.z;
+    }
+
+    // GTA performs its normal shadow update.
+
+    g_nativeShadowCapturing=true;
+
+    RwTexture* texture=nullptr;
+
+    if(!CaptureBoardWithNativeClump(
+        ped,shadow,texture
+    )) {
+        texture=shadow->Update();
+    }
+
+    g_nativeShadowCapturing=false;
+
+    // Determine whether native capture overwrote
+    // the supplied animated positions.
+
+    float overwrite=0.f;
+
+    for(int i=0;i<h->numNodes;++i) {
+        const RwMatrix& expected=g_nativeShadowPose[i];
+
+        const CVector difference(
+            matrices[i].pos.x-expected.pos.x-shift.x,
+            matrices[i].pos.y-expected.pos.y-shift.y,
+            matrices[i].pos.z-expected.pos.z-shift.z
+        );
+
+        overwrite=std::max(
+            overwrite,difference.Magnitude()
+        );
+    }
+
+    // Restore the original skeleton state.
+
+    std::copy(
+        original.begin(),
+        original.end(),
+        matrices
+    );
+
+    char trace[8]={};
+
+    // Skateboard is included in the native shadow capture.
+
+    static unsigned lastReport=~0u;
+
+    if(GetEnvironmentVariableA(
+        "SK_SHADOW_TRACE",trace,sizeof trace
+    ) && trace[0]=='1' &&
+        (lastReport==~0u ||
+         CTimer::m_FrameCounter-lastReport>=120u))
+    {
+        lastReport=CTimer::m_FrameCounter;
+
+        Log(
+            "NativeShadowPose applied=1 age=%u bones=%d shift=%.3f overwrite=%.5f texture=%d",
+            age,
+            h->numNodes,
+            distance,
+            overwrite,
+            texture?1:0
+        );
+    }
+
+    return texture;
+}
+
+static void __fastcall ReplayShadowRootHook(
+    CPed* ped,
+    void*,
+    RwV3d& out,
+    unsigned int bone,
+    bool update
+) {
+    if(g_replay.active &&
+        g_skate.active &&
+        ped &&
+        ped==g_skate.ped &&
+        bone==0 &&
+        ped->m_pRwClump)
+    {
+        const ReplayFrame *a,*b;
+        float w;
+
+        auto* h=GetAnimHierarchyFromSkinClump(
+            ped->m_pRwClump
+        );
+
+        if(h && ReplayFramesAt(ReplayTick(),a,b,w)) {
+            const int index=RpHAnimIDGetIndex(h,0);
+
+            if(index>=0 &&
+                index<h->numNodes &&
+                index<a->bones &&
+                index<b->bones)
+            {
+                float pose[12];
+
+                skate_render::ReplayAffine12(
+                    a->bone[index],
+                    b->bone[index],
+                    w,pose
+                );
+
+                const CVector root(
+                    pose[9],pose[10],pose[11]
+                );
+
+                const float error=
+                    (root-ped->GetPosition()).Magnitude();
+
+                if(std::isfinite(error) && error<3.f) {
+                    out.x=root.x;
+                    out.y=root.y;
+                    out.z=root.z;
+
+                    static DWORD lastReport=0;
+                    const DWORD now=GetTickCount();
+
+                    if(now-lastReport>=1000) {
+                        lastReport=now;
+
+                        Log(
+                            "ReplayShadowRoot recorded=1 tick=%.3f error=%.3f",
+                            ReplayTick(),error
+                        );
+                    }
+
+                    return;
+                }
+            }
+        }
+    }
+
+    // All ordinary game shadows retain GTA behavior.
+
+    ped->GetBonePosition(out,bone,update);
+}
+
+static bool HookReplayShadowRoot() {
+    constexpr uintptr_t at=0x707CF1;
+
+    if(reinterpret_cast<uintptr_t>(
+        GetModuleHandleW(nullptr)
+    )!=0x400000u)
+        return false;
+
+    auto* bytes=reinterpret_cast<uint8_t*>(at);
+
+    const uint8_t expected[5]={
+        0xE8,0x8A,0xC5,0xED,0xFF
+    };
+
+    for(int i=0;i<5;++i) {
+        if(bytes[i]!=expected[i])
+            return false;
+    }
+
+    DWORD protection;
+
+    if(!VirtualProtect(
+        bytes,5,PAGE_EXECUTE_READWRITE,&protection
+    ))
+        return false;
+
+    const int32_t relative=
+        static_cast<int32_t>(
+            reinterpret_cast<uintptr_t>(
+                &ReplayShadowRootHook
+            )-(at+5)
+        );
+
+    std::memcpy(bytes+1,&relative,4);
+
+    VirtualProtect(
+        bytes,5,protection,&protection
+    );
+
+    FlushInstructionCache(
+        GetCurrentProcess(),bytes,5
+    );
+
+    return true;
+}
+
+static void __cdecl ReplayNativeProjectionTrace(
+    unsigned char type,
+    RwTexture* texture,
+    const CVector* posn,
+    float frontX,float frontY,
+    float sideX,float sideY,
+    short intensity,
+    unsigned char red,
+    unsigned char green,
+    unsigned char blue,
+    float depth,
+    bool drawOnWater,
+    float scale,
+    CRealTimeShadow* shadow,
+    bool drawOnBuildings
+) {
+    auto* ped=g_skate.ped;
+
+    const bool observe=
+        g_replay.active &&
+        g_skate.active &&
+        ped &&
+        shadow &&
+        shadow->m_pOwner==ped &&
+        posn;
+
+    const unsigned before=
+        CShadows::ShadowsStoredToBeRendered;
+
+    // Preserve the complete native submission.
+
+    CShadows::StoreShadowToBeRendered(
+        type,texture,posn,
+        frontX,frontY,
+        sideX,sideY,
+        intensity,red,green,blue,
+        depth,drawOnWater,scale,
+        shadow,drawOnBuildings
+    );
+
+    if(!observe)return;
+
+    const unsigned after=
+        CShadows::ShadowsStoredToBeRendered;
+
+    static DWORD lastReport=0;
+    const DWORD now=GetTickCount();
+
+    if(now-lastReport<500)return;
+
+    lastReport=now;
+
+    const CVector relative=
+        *posn-ped->GetPosition();
+
+    const CVector camera=
+        TheCamera.GetPosition()-ped->GetPosition();
+
+    Log(
+        "ReplayNativeProjection tick=%.3f "
+        "texture=%d type=%u intensity=%d "
+        "rgb=(%u,%u,%u) depth=%.3f scale=%.3f "
+        "offset=(%.3f,%.3f,%.3f) "
+        "front=(%.3f,%.3f) side=(%.3f,%.3f) "
+        "camera=(%.3f,%.3f,%.3f) "
+        "buildings=%d water=%d "
+        "queue=%u/%u",
+        ReplayTick(),
+        texture?1:0,
+        static_cast<unsigned>(type),
+        static_cast<int>(intensity),
+        static_cast<unsigned>(red),
+        static_cast<unsigned>(green),
+        static_cast<unsigned>(blue),
+        depth,scale,
+        relative.x,relative.y,relative.z,
+        frontX,frontY,sideX,sideY,
+        camera.x,camera.y,camera.z,
+        drawOnBuildings?1:0,
+        drawOnWater?1:0,
+        before,after
+    );
+}
+
+static bool HookReplayShadowProjection() {
+    constexpr uintptr_t at=0x707F2C;
+
+    if(reinterpret_cast<uintptr_t>(
+        GetModuleHandleW(nullptr)
+    )!=0x400000u)
+        return false;
+
+    auto* bytes=
+        reinterpret_cast<uint8_t*>(at);
+
+    // Verified original native submission CALL.
+
+    const uint8_t expected[5]={
+        0xE8,0x5F,0xF4,0xFF,0xFF
+    };
+
+    for(int i=0;i<5;++i) {
+        if(bytes[i]!=expected[i])
+            return false;
+    }
+
+    DWORD protection;
+
+    if(!VirtualProtect(
+        bytes,5,PAGE_EXECUTE_READWRITE,&protection
+    ))
+        return false;
+
+    const int32_t relative=
+        static_cast<int32_t>(
+            reinterpret_cast<uintptr_t>(
+                &ReplayNativeProjectionTrace
+            )-(at+5)
+        );
+
+    std::memcpy(bytes+1,&relative,4);
+
+    VirtualProtect(
+        bytes,5,protection,&protection
+    );
+
+    FlushInstructionCache(
+        GetCurrentProcess(),bytes,5
+    );
+
+    return true;
+}
+
+static bool HookNativeShadowUpdate() {
+    constexpr uintptr_t at=0x706B29;
+
+    if(reinterpret_cast<uintptr_t>(
+        GetModuleHandleW(nullptr)
+    )!=0x400000u)
+        return false;
+
+    auto* bytes=reinterpret_cast<uint8_t*>(at);
+
+    // Verified original CALL instruction.
+    const uint8_t expected[5]={
+        0xE8,0xD2,0xFA,0xFF,0xFF
+    };
+
+    for(int i=0;i<5;++i)
+        if(bytes[i]!=expected[i])
+            return false;
+
+    DWORD protection;
+
+    if(!VirtualProtect(
+        bytes,5,PAGE_EXECUTE_READWRITE,&protection
+    ))
+        return false;
+
+    *reinterpret_cast<int32_t*>(bytes+1)=
+        static_cast<int32_t>(
+            reinterpret_cast<uintptr_t>(
+                &NativeShadowUpdateHook
+            )-(at+5)
+        );
+
+    VirtualProtect(bytes,5,protection,&protection);
+
+    FlushInstructionCache(
+        GetCurrentProcess(),bytes,5
+    );
+
+    return true;
+}
+
+struct SmokeCapsule {
+
+    CVector a;
+    CVector b;
+
+    float radius;
+
+    bool head;
+};
+
+struct SmokeCollisionContext {
+
+    const std::vector<SmokeCapsule>* capsules;
+
+    FxSystem_c* owner;
+
+    unsigned inspected=0;
+    unsigned corrected=0;
+    unsigned headHits=0;
+    unsigned bodyHits=0;
+    unsigned invalid=0;
+};
+
+static bool SmokeParticleLayoutVerified() {
+
+    if(reinterpret_cast<uintptr_t>(
+        GetModuleHandleW(nullptr)
+    )!=0x400000u)
+        return false;
+
+    // Verified against the user's GTA SA executable.
+
+    const unsigned char traversal[]={
+        0x53,0x8B,0xD9,0x8B,0x43,
+        0x08,0x8A,0x48,0x1B
+    };
+
+    const unsigned char ownerCheck[]={
+        0x3B,0x5E,0x28,0x75,0x10
+    };
+
+    const unsigned char positionX[]={
+        0xD9,0x41,0x10,0x56,
+        0x8B,0x32,0xD8,0x1E
+    };
+
+    const unsigned char positionY[]={
+        0xD9,0x41,0x14,0xD8,0x5E,0x08
+    };
+
+    const unsigned char positionZ[]={
+        0xD9,0x41,0x18,0xD8,0x5E,0x10
+    };
+
+    return
+        std::memcmp(
+            reinterpret_cast<const void*>(0x4AA930),
+            traversal,sizeof traversal
+        )==0 &&
+
+        std::memcmp(
+            reinterpret_cast<const void*>(0x4AA961),
+            ownerCheck,sizeof ownerCheck
+        )==0 &&
+
+        std::memcmp(
+            reinterpret_cast<const void*>(0x4AA9B4),
+            positionX,sizeof positionX
+        )==0 &&
+
+        std::memcmp(
+            reinterpret_cast<const void*>(0x4AA9DF),
+            positionY,sizeof positionY
+        )==0 &&
+
+        std::memcmp(
+            reinterpret_cast<const void*>(0x4AAA09),
+            positionZ,sizeof positionZ
+        )==0;
+}
+
+static bool SmokeFinite(const CVector& v) {
+
+    return std::isfinite(v.x) &&
+           std::isfinite(v.y) &&
+           std::isfinite(v.z);
+}
+
+static std::vector<SmokeCapsule>
+BuildSmokeBody(CPed* ped) {
+
+    std::vector<SmokeCapsule> body;
+
+    body.reserve(16);
+
+    if(!ped || !ped->m_pRwClump)
+        return body;
+
+    auto* h=GetAnimHierarchyFromSkinClump(
+        ped->m_pRwClump
+    );
+
+    if(!h)return body;
+
+    auto* m=RpHAnimHierarchyGetMatrixArray(h);
+
+    if(!m)return body;
+
+    auto bone=[&](int id)->const RwMatrix* {
+
+        const int i=RpHAnimIDGetIndex(h,id);
+
+        return i>=0 && i<h->numNodes ?
+            &m[i] : nullptr;
+    };
+
+    auto pos=[](const RwMatrix* b) {
+
+        return CVector(
+            b->pos.x,b->pos.y,b->pos.z
+        );
+    };
+
+    auto add=[&](
+        const CVector& a,
+        const CVector& b,
+        float radius,
+        bool head=false
+    ) {
+
+        if(!SmokeFinite(a) || !SmokeFinite(b))
+            return;
+
+        if((b-a).Magnitude()>0.9f)
+            return;
+
+        body.push_back({a,b,radius,head});
+    };
+
+    auto link=[&](int first,int last,float radius) {
+
+        const auto* a=bone(first);
+        const auto* b=bone(last);
+
+        if(a && b)
+            add(pos(a),pos(b),radius);
+    };
+
+    // Head volume measured in Rastafari
+    // head-bone local coordinates.
+
+    if(const auto* head=bone(8)) {
+
+        auto transform=[&](float x,float y,float z) {
+
+            return pos(head)+
+
+                CVector(
+                    head->right.x,
+                    head->right.y,
+                    head->right.z
+                )*x+
+
+                CVector(
+                    head->up.x,
+                    head->up.y,
+                    head->up.z
+                )*y+
+
+                CVector(
+                    head->at.x,
+                    head->at.y,
+                    head->at.z
+                )*z;
+        };
+
+        add(
+            transform(0.005f,-0.035f,0.f),
+            transform(0.002f,-0.120f,0.f),
+            0.090f,
+            true
+        );
+    }
+
+    // Neck, torso and hips.
+
+    link(4,5,0.100f);
+    link(3,4,0.145f);
+    link(1,3,0.140f);
+
+    // Shoulders and arms.
+
+    link(4,22,0.095f);
+    link(4,32,0.095f);
+
+    link(22,23,0.065f);
+    link(23,24,0.055f);
+
+    link(32,33,0.065f);
+    link(33,34,0.055f);
+
+    // Thighs and calves.
+
+    link(41,42,0.090f);
+    link(42,43,0.065f);
+
+    link(51,52,0.090f);
+    link(52,53,0.065f);
+
+    return body;
+}
+
+static void __cdecl DeflectSmokeParticle(
+    Particle_c* particle,
+    int type,
+    void** data
+) {
+
+    if(!particle || type!=0 || !data || !*data)
+        return;
+
+    auto* ctx=static_cast<SmokeCollisionContext*>(
+        *data
+    );
+
+    ++ctx->inspected;
+
+    auto* bytes=
+        reinterpret_cast<unsigned char*>(particle);
+
+    // The particle traversal checks this same
+    // owner pointer before calling us.
+
+    FxSystem_c* owner=nullptr;
+
+    std::memcpy(
+        &owner,
+        bytes+0x28,
+        sizeof owner
+    );
+
+    if(owner!=ctx->owner) {
+
+        ++ctx->invalid;
+        return;
+    }
+
+    float xyz[3];
+
+    std::memcpy(
+        xyz,
+        bytes+0x10,
+        sizeof xyz
+    );
+
+    CVector p(xyz[0],xyz[1],xyz[2]);
+
+    if(!SmokeFinite(p)) {
+
+        ++ctx->invalid;
+        return;
+    }
+
+    const CVector original=p;
+
+    bool hitHead=false;
+    bool hitBody=false;
+
+    // Resolve up to two overlapping body volumes.
+
+    for(int pass=0;pass<2;++pass) {
+
+        float deepest=0.f;
+
+        CVector bestNormal(0.f,0.f,0.f);
+
+        bool bestHead=false;
+
+        for(const auto& c:*ctx->capsules) {
+
+            const CVector segment=c.b-c.a;
+
+            const float lengthSquared=
+                Dot(segment,segment);
+
+            float t=0.f;
+
+            if(lengthSquared>0.000001f) {
+
+                t=std::clamp(
+                    Dot(p-c.a,segment)/lengthSquared,
+                    0.f,
+                    1.f
+                );
+            }
+
+            const CVector nearest=
+                c.a+segment*t;
+
+            const CVector delta=p-nearest;
+
+            const float distance=delta.Magnitude();
+
+            const float radius=c.radius+0.012f;
+
+            if(!std::isfinite(distance) ||
+                distance>=radius)
+                continue;
+
+            const float penetration=
+                radius-distance;
+
+            if(penetration<=deepest)
+                continue;
+
+            CVector normal(0.f,0.f,1.f);
+
+            if(distance>0.0001f) {
+
+                normal=delta*(1.f/distance);
+
+            } else if(lengthSquared>0.000001f) {
+
+                normal=Cross(
+                    segment,
+                    CVector(0.f,0.f,1.f)
+                );
+
+                if(normal.Magnitude()<0.0001f)
+                    normal=Cross(
+                        segment,
+                        CVector(1.f,0.f,0.f)
+                    );
+
+                normal=Normalised(
+                    normal,
+                    CVector(0.f,1.f,0.f)
+                );
+            }
+
+            deepest=penetration;
+
+            bestNormal=normal;
+
+            bestHead=c.head;
+        }
+
+        if(deepest<=0.f)
+            break;
+
+        p=p+bestNormal*(deepest+0.002f);
+
+        if(bestHead)hitHead=true;
+        else hitBody=true;
+    }
+
+    const float movement=(p-original).Magnitude();
+
+    if(!SmokeFinite(p) ||
+        !std::isfinite(movement) ||
+        movement<0.0001f)
+        return;
+
+    // Bound the correction against unexpected
+    // model geometry or overlapping volumes.
+
+    if(movement>0.20f) {
+
+        p=original+
+            (p-original)*(0.20f/movement);
+    }
+
+    xyz[0]=p.x;
+    xyz[1]=p.y;
+    xyz[2]=p.z;
+
+    // Only the verified position fields are written.
+
+    std::memcpy(
+        bytes+0x10,
+        xyz,
+        sizeof xyz
+    );
+
+    ++ctx->corrected;
+
+    if(hitHead)++ctx->headHits;
+    if(hitBody)++ctx->bodyHits;
+}
+
+struct ReplayCigaretteCapture {
+    ReplayCigaretteSnapshot* snapshot;
+    FxSystem_c* owner;
+    unsigned invalid=0;
+    unsigned overflow=0;
+};
+
+static void __cdecl RecordCigaretteParticle(
+    Particle_c* particle,
+    int type,
+    void** data
+) {
+    if(!particle || type!=0 || !data || !*data)
+        return;
+
+    auto* ctx=static_cast<ReplayCigaretteCapture*>(*data);
+
+    const auto* bytes=
+        reinterpret_cast<const unsigned char*>(particle);
+
+    FxSystem_c* owner=nullptr;
+
+    std::memcpy(&owner,bytes+0x28,sizeof owner);
+
+    if(owner!=ctx->owner) {
+        ++ctx->invalid;
+        return;
+    }
+
+    float xyz[3];
+
+    std::memcpy(xyz,bytes+0x10,sizeof xyz);
+
+    if(!std::isfinite(xyz[0]) ||
+        !std::isfinite(xyz[1]) ||
+        !std::isfinite(xyz[2]))
+    {
+        ++ctx->invalid;
+        return;
+    }
+
+    auto& snapshot=*ctx->snapshot;
+
+    if(snapshot.count>=kReplayCigaretteLimit) {
+        ++ctx->overflow;
+        return;
+    }
+
+    auto& point=snapshot.points[snapshot.count++];
+
+    // Store only an opaque particle-slot identifier.
+    // It is never dereferenced during replay.
+
+    point.slot=reinterpret_cast<uintptr_t>(particle);
+
+    std::memcpy(point.xyz,xyz,sizeof xyz);
+}
+
+static uint32_t CigaretteSnapshotSignature(
+    const ReplayCigaretteSnapshot& snapshot
+) {
+    uint32_t hash=2166136261u;
+
+    for(unsigned i=0;i<snapshot.count;++i) {
+        for(int k=0;k<3;++k) {
+            uint32_t bits=0;
+
+            std::memcpy(
+                &bits,
+                &snapshot.points[i].xyz[k],
+                sizeof bits
+            );
+
+            hash=(hash^bits)*16777619u;
+        }
+    }
+
+    return hash;
+}
+
+static void CaptureReplayCigarette() {
+
+    char enabled[8]={};
+
+    if(!GetEnvironmentVariableA(
+        "SK_CIG_REPLAY_RECORD",
+        enabled,
+        sizeof enabled
+    ) || enabled[0]!='1')
+        return;
+
+    auto& r=g_replay;
+
+    static DWORD lastRecordReport=0;
+    static DWORD lastReplayReport=0;
+
+    const DWORD now=GetTickCount();
+
+    if(r.active) {
+
+        const ReplayFrame* a=nullptr;
+        const ReplayFrame* b=nullptr;
+        float w=0.f;
+
+        if(!ReplayFramesAt(ReplayTick(),a,b,w))
+            return;
+
+        const ReplayFrame* frame=w<0.5f?a:b;
+
+        if(!frame)return;
+
+        const auto& smoke=frame->cigarette;
+
+        if(now-lastReplayReport>=500) {
+
+            lastReplayReport=now;
+
+            Log(
+                "ReplayCigaretteAudit tick=%.3f snapshotTick=%llu recorded=%d particles=%u signature=%08X",
+                ReplayTick(),
+                frame->tick,
+                smoke.recorded?1:0,
+                smoke.count,
+                CigaretteSnapshotSignature(smoke)
+            );
+        }
+
+        return;
+    }
+
+    if(!g_skate.active ||
+        !g_skate.ped ||
+        g_skate.ped!=FindPlayerPed(-1) ||
+        g_skate.ped->m_nModelIndex!=292 ||
+        !g_skate.ped->m_pRwClump ||
+        r.frames.empty() ||
+        !r.count)
+        return;
+
+    static const bool layoutOK=
+        SmokeParticleLayoutVerified();
+
+    if(!layoutOK)return;
+
+    auto& frame=r.frames[
+        (r.oldest+r.count-1)%r.frames.size()
+    ];
+
+    if(frame.tick!=g_skate.pose.tick)
+        return;
+
+    auto* h=GetAnimHierarchyFromSkinClump(
+        g_skate.ped->m_pRwClump
+    );
+
+    if(!h)return;
+
+    auto* m=RpHAnimHierarchyGetMatrixArray(h);
+
+    const int headIndex=RpHAnimIDGetIndex(h,8);
+
+    if(!m || headIndex<0 || headIndex>=h->numNodes)
+        return;
+
+    const CVector head(
+        m[headIndex].pos.x,
+        m[headIndex].pos.y,
+        m[headIndex].pos.z
+    );
+
+    auto* blueprint=g_fxMan.FindFxSystemBP(
+        const_cast<char*>("RASTA_CIG_SMOKE")
+    );
+
+    if(!blueprint)return;
+
+    auto& snapshot=frame.cigarette;
+
+    snapshot.recorded=true;
+    snapshot.count=0;
+
+    ReplayCigaretteCapture capture{
+        &snapshot,
+        nullptr
+    };
+
+    unsigned systems=0;
+    unsigned visited=0;
+
+    auto& list=g_fxMan.m_fxSystemList;
+
+    for(auto* fx=list.GetHead();
+        fx && visited<4096;
+        fx=list.GetNext(fx),++visited)
+    {
+        if(fx->m_pBlueprint!=blueprint ||
+            fx->m_nKillStatus==FX_KILLED ||
+            fx->m_nFlags.bLocalParticles)
+            continue;
+
+        RwMatrix composite{};
+
+        fx->GetCompositeMatrix(&composite);
+
+        const CVector origin(
+            composite.pos.x,
+            composite.pos.y,
+            composite.pos.z
+        );
+
+        const float distance=(origin-head).Magnitude();
+
+        if(!std::isfinite(distance) || distance>0.50f)
+            continue;
+
+        ++systems;
+
+        capture.owner=fx;
+
+        fx->ForAllParticles(
+            &RecordCigaretteParticle,
+            &capture
+        );
+    }
+
+    if(now-lastRecordReport>=1000) {
+
+        lastRecordReport=now;
+
+        Log(
+            "ReplayCigaretteRecord tick=%llu systems=%u particles=%u invalid=%u overflow=%u signature=%08X",
+            frame.tick,
+            systems,
+            snapshot.count,
+            capture.invalid,
+            capture.overflow,
+            CigaretteSnapshotSignature(snapshot)
+        );
+    }
+}
+
+static void UpdateRastaSmoke(CPed* ped) {
+
+    if(!ped || ped!=FindPlayerPed(-1))
+        return;
+
+    struct SavedSmoke {
+
+        FxSystem_c* system;
+        void* blueprint;
+
+        RwV3d velocity;
+
+        unsigned char depth;
+
+        bool seen;
+    };
+
+    static std::vector<SavedSmoke> saved;
+
+    static unsigned lastFrame=~0u;
+
+    const unsigned frame=CTimer::m_FrameCounter;
+
+    if(lastFrame==frame)return;
+
+    lastFrame=frame;
+
+    char enabled[8]={};
+
+    const bool requested=
+        GetEnvironmentVariableA(
+            "SK_CIG_FLOW",enabled,sizeof enabled
+        ) && enabled[0]=='1';
+
+    bool active=
+        requested &&
+        g_skate.active &&
+        ped==g_skate.ped &&
+        ped->m_nModelIndex==292 &&
+        !g_replay.active &&
+        ped->m_pRwClump;
+
+    if(!active && saved.empty())
+        return;
+
+    CVector head(0.f,0.f,0.f);
+
+    if(active) {
+
+        auto* h=GetAnimHierarchyFromSkinClump(
+            ped->m_pRwClump
+        );
+
+        if(!h) {
+
+            active=false;
+
+        } else {
+
+            const int index=RpHAnimIDGetIndex(h,8);
+
+            auto* m=RpHAnimHierarchyGetMatrixArray(h);
+
+            if(!m || index<0 || index>=h->numNodes) {
+
+                active=false;
+
+            } else {
+
+                head=CVector(
+                    m[index].pos.x,
+                    m[index].pos.y,
+                    m[index].pos.z
+                );
+            }
+        }
+    }
+
+    auto* cigarette=g_fxMan.FindFxSystemBP(
+        const_cast<char*>("RASTA_CIG_SMOKE")
+    );
+
+    auto* exhale=g_fxMan.FindFxSystemBP(
+        const_cast<char*>("RSEXHL")
+    );
+
+    CVector airflow(0.f,0.f,0.f);
+
+    if(active) {
+
+        const float* v=g_skate.pose.velocity;
+
+        if(std::isfinite(v[0]) &&
+            std::isfinite(v[1]))
+        {
+            // Smoke inherits a small amount of
+            // the rider's horizontal velocity.
+
+            airflow=CVector(
+                v[0]*0.08f,
+                v[1]*0.08f,
+                0.f
+            );
+
+            const float speed=airflow.Magnitude();
+
+            if(speed>0.55f)
+                airflow=airflow*(0.55f/speed);
+        }
+
+        airflow.z=0.05f;
+    }
+
+    for(auto& state:saved)
+        state.seen=false;
+
+    unsigned found=0;
+    unsigned affected=0;
+    unsigned localParticles=0;
+    unsigned restored=0;
+
+    float nearest=999.f;
+
+    char collisionSetting[8]={};
+
+    const bool collisionRequested=
+        active &&
+        GetEnvironmentVariableA(
+            "SK_CIG_COLLISION",
+            collisionSetting,
+            sizeof collisionSetting
+        ) && collisionSetting[0]=='1';
+
+    static const bool layoutOK=
+        SmokeParticleLayoutVerified();
+
+    const auto capsules=
+        collisionRequested && layoutOK ?
+        BuildSmokeBody(ped) :
+        std::vector<SmokeCapsule>{};
+
+    SmokeCollisionContext collision{
+        &capsules,
+        nullptr
+    };
+
+    auto& list=g_fxMan.m_fxSystemList;
+
+    unsigned visited=0;
+
+    for(auto* fx=list.GetHead();
+        fx && visited<4096;
+        fx=list.GetNext(fx),++visited)
+    {
+        auto it=std::find_if(
+            saved.begin(),saved.end(),
+            [&](const SavedSmoke& state) {
+
+                return state.system==fx &&
+                    state.blueprint==fx->m_pBlueprint;
+            }
+        );
+
+        const bool target=
+            fx->m_pBlueprint &&
+            (
+                fx->m_pBlueprint==cigarette ||
+                fx->m_pBlueprint==exhale
+            );
+
+        bool eligible=false;
+
+        if(target) {
+
+            ++found;
+
+            if(active &&
+                fx->m_nKillStatus!=FX_KILLED)
+            {
+                RwMatrix composite{};
+
+                fx->GetCompositeMatrix(&composite);
+
+                const CVector origin(
+                    composite.pos.x,
+                    composite.pos.y,
+                    composite.pos.z
+                );
+
+                const float distance=
+                    (origin-head).Magnitude();
+
+                if(std::isfinite(distance)) {
+
+                    nearest=std::min(nearest,distance);
+
+                    eligible=distance<0.50f;
+                }
+            }
+        }
+
+        if(!eligible) {
+
+            if(it!=saved.end()) {
+
+                fx->SetVelAdd(&it->velocity);
+
+                fx->SetZTestEnable(it->depth);
+
+                ++restored;
+            }
+
+            continue;
+        }
+
+        if(it==saved.end()) {
+
+            saved.push_back({
+                fx,
+                fx->m_pBlueprint,
+                {
+                    fx->m_vecVelAdd.x,
+                    fx->m_vecVelAdd.y,
+                    fx->m_vecVelAdd.z
+                },
+                static_cast<unsigned char>(
+                    fx->m_nFlags.bZTestEnabled
+                ),
+                true
+            });
+
+            it=saved.end()-1;
+        }
+
+        it->seen=true;
+
+        // Respect GTA's scene depth buffer.
+
+        fx->SetZTestEnable(1);
+
+        // Do not reinterpret existing local-space
+        // particles as world-space particles.
+
+        if(fx->m_nFlags.bLocalParticles) {
+
+            ++localParticles;
+
+            fx->SetVelAdd(&it->velocity);
+
+        } else {
+
+            RwV3d velocity{
+
+                it->velocity.x+airflow.x,
+
+                it->velocity.y+airflow.y,
+
+                it->velocity.z+airflow.z
+            };
+
+            fx->SetVelAdd(&velocity);
+        }
+
+        if(!capsules.empty() &&
+            !fx->m_nFlags.bLocalParticles)
+        {
+            collision.owner=fx;
+
+            fx->ForAllParticles(
+                &DeflectSmokeParticle,
+                &collision
+            );
+        }
+
+        ++affected;
+    }
+
+    static DWORD lastCollisionReport=0;
+
+    const DWORD collisionNow=GetTickCount();
+
+    if(std::getenv("SK_CIG_TRACE") &&
+        collisionRequested &&
+        collisionNow-lastCollisionReport>=1000)
+    {
+        lastCollisionReport=collisionNow;
+
+        Log(
+            "RastaCollision layout=%d capsules=%zu particles=%u corrected=%u head=%u body=%u invalid=%u",
+            layoutOK?1:0,
+            capsules.size(),
+            collision.inspected,
+            collision.corrected,
+            collision.headHits,
+            collision.bodyHits,
+            collision.invalid
+        );
+    }
+
+    saved.erase(
+        std::remove_if(
+            saved.begin(),saved.end(),
+            [](const SavedSmoke& state) {
+                return !state.seen;
+            }
+        ),
+        saved.end()
+    );
+
+    char trace[8]={};
+
+    static DWORD lastReport=0;
+
+    const DWORD now=GetTickCount();
+
+    if(GetEnvironmentVariableA(
+        "SK_CIG_TRACE",trace,sizeof trace
+    ) && trace[0]=='1' &&
+        now-lastReport>=1000)
+    {
+        lastReport=now;
+
+        Log(
+            "RastaSmoke active=%d cigaretteBP=%d exhaleBP=%d found=%u affected=%u local=%u restored=%u nearest=%.3f airflow=(%.3f,%.3f,%.3f)",
+            active?1:0,
+            cigarette?1:0,
+            exhale?1:0,
+            found,
+            affected,
+            localParticles,
+            restored,
+            nearest,
+            airflow.x,
+            airflow.y,
+            airflow.z
+        );
+    }
+}
+
 void ApplyRig(CPed* ped) {
     if (!g_cfg.animate || !g_skate.active || ped != g_skate.ped || !g_rig.ready) return;
     if (g_replay.active) { // a replay: the pose recorded then
@@ -4543,6 +6447,12 @@ void ApplyRig(CPed* ped) {
         if (hips >= 0) Log("R %llu %.4f %.4f %.4f %.4f %.4f %.4f", static_cast<unsigned long long>(g_skate.pose.tick), m[hips].pos.x, m[hips].pos.y,
                            m[hips].pos.z, r[12], r[13], r[14]);
     }
+    float poseContacts[3]{};
+    g_api.pose_contacts(g_session, poseContacts);
+    const double poseTime = static_cast<double>(g_skate.pose.tick) + poseContacts[2];
+    RelaxRidingPose(ped, h, m, poseTime);
+    PreparePopPose(ped, h, m);
+    CurlSkateGrip(ped, h, m);
     SkitchBody(h, m); // skitching: crouched, bent toward the car (before the aim: a gun aims from it)
     AimBody(h, m);
     // GTA's arms: a reload's (eased in over its first 10% and out over its
@@ -4579,6 +6489,8 @@ void ApplyRig(CPed* ped) {
     }
     g_perf.Time(Perf::Hom, [&] { HomTrack(h, m); }); // Hall of Meat: bones hit in a bail
     g_perf.Time(Perf::Gun, [&] { DrawHeldGun(ped, h, m); });
+    ApplyFootContacts(m, poseTime, poseContacts);
+    CacheNativeShadowPose(ped,h,m); // measured shoe soles, native IK support only
     ReplayRecord(ped, h, m); // replays: this tick as drawn
 }
 
@@ -4607,10 +6519,47 @@ struct BoardPart {
 struct Board {
     bool tried = false; // set up on the first draw
     bool failedLogged = false;
+    unsigned posedFrame = ~0u; // reuse the sole solver's board skinning this frame
     std::vector<BoardPart> parts;
+    std::vector<float> pivots; // bind-mesh axle/joint centres for replays
     std::vector<float> posed; // 6 floats per vertex
     std::vector<BoardVertex> vertices;
 } g_board;
+
+static std::vector<CVector> g_nativeBoardShadowVertices;
+static CPed* g_nativeBoardShadowPed=nullptr;
+static unsigned g_nativeBoardShadowFrame=~0u;
+static CVector g_nativeBoardShadowPosition(0.f,0.f,0.f);
+
+static void CacheNativeBoardShadowPose() {
+    if(!g_skate.active ||
+        !g_skate.ped ||
+        g_replay.active ||
+        g_board.posed.empty() ||
+        g_board.posed.size()%6!=0)
+        return;
+
+    g_nativeBoardShadowVertices.clear();
+
+    g_nativeBoardShadowVertices.reserve(
+        g_board.posed.size()/6
+    );
+
+    for(size_t i=0;i+5<g_board.posed.size();i+=6) {
+        g_nativeBoardShadowVertices.push_back(
+            CVector(
+                g_board.posed[i],
+                g_board.posed[i+1],
+                g_board.posed[i+2]
+            )
+        );
+    }
+
+    g_nativeBoardShadowPed=g_skate.ped;
+    g_nativeBoardShadowFrame=CTimer::m_FrameCounter;
+    g_nativeBoardShadowPosition=
+        g_skate.ped->GetPosition();
+}
 
 // A mipmapped texture from RGBA rows. Opaque: the converted textures' alpha
 // holds other material data.
@@ -4662,6 +6611,10 @@ void SetupBoard() {
         total = std::max(total, part.first + part.count);
         g_board.parts.push_back(std::move(part));
     }
+    int joints = g_api.board_pivots(g_session, nullptr, 0);
+    if (joints <= 0 || joints > kReplayJoints) { Log("Board: invalid replay pivot count"); return; }
+    g_board.pivots.resize(static_cast<size_t>(joints)*3);
+    if(g_api.board_pivots(g_session,g_board.pivots.data(),joints)!=joints) { g_board.pivots.clear(); return; }
     g_board.posed.resize(static_cast<size_t>(total) * 6);
     g_board.vertices.resize(total);
     Log("Board: %d parts, %u vertices", n, total);
@@ -4674,15 +6627,18 @@ bool BoardReady() {
     return g_board.tried && !g_board.parts.empty();
 }
 
+#include "foot_plant.h"
+
 // A replay's board: its recorded joints, blended between ticks (false: none recorded).
 bool ReplayBoard(uint32_t total) {
     const ReplayFrame *a, *b;
     float w;
     if (!ReplayFramesAt(ReplayTick(), a, b, w) || !a->joints || a->joints != b->joints) return false;
+    if(g_board.pivots.size()!=static_cast<size_t>(a->joints)*3)return false;
     static float joints[kReplayJoints * 16];
     for (int j = 0; j < a->joints; j++) {
         float c[12];
-        Lerp12(a->joint[j], b->joint[j], w, c);
+        skate_render::ReplayPivot12(a->joint[j], b->joint[j], &g_board.pivots[j*3], w, c);
         for (int k = 0; k < 4; k++) {
             for (int e = 0; e < 3; e++) joints[j * 16 + k * 4 + e] = c[k * 3 + e];
             joints[j * 16 + k * 4 + 3] = k == 3 ? 1.f : 0.f;
@@ -4691,16 +6647,80 @@ bool ReplayBoard(uint32_t total) {
     return g_api.board_pose_joints(g_session, joints, a->joints, g_board.posed.data(), total) == static_cast<int>(total);
 }
 
+static void ClearReplayNativeBoardPose() {
+    g_nativeBoardShadowPed=nullptr;
+    g_nativeBoardShadowVertices.clear();
+    g_nativeBoardShadowFrame=~0u;
+}
+
+static bool PrepareReplayNativeBoardPose(CPed* ped) {
+    ClearReplayNativeBoardPose();
+
+    if(!ped ||
+        !g_replay.active ||
+        !BoardReady())
+        return false;
+
+    const auto total=
+        static_cast<uint32_t>(
+            g_board.vertices.size()
+        );
+
+    if(total==0 ||
+        g_board.posed.size()!=
+        static_cast<size_t>(total)*6)
+        return false;
+
+    // Never fall back to the live skating engine.
+    if(!ReplayBoard(total))
+        return false;
+
+    g_nativeBoardShadowVertices.reserve(total);
+
+    for(size_t i=0;i<total;++i) {
+        const size_t offset=i*6;
+
+        const CVector point(
+            g_board.posed[offset],
+            g_board.posed[offset+1],
+            g_board.posed[offset+2]
+        );
+
+        if(!std::isfinite(point.x) ||
+            !std::isfinite(point.y) ||
+            !std::isfinite(point.z)) {
+
+            ClearReplayNativeBoardPose();
+
+            return false;
+        }
+
+        g_nativeBoardShadowVertices.push_back(point);
+    }
+
+    g_nativeBoardShadowPed=ped;
+
+    g_nativeBoardShadowPosition=
+        ped->GetPosition();
+
+    g_nativeBoardShadowFrame=
+        CTimer::m_FrameCounter;
+
+    return true;
+}
+
 void DrawBoard() {
     if (!g_board.tried) SetupBoard();
     if (g_board.parts.empty()) return;
     auto total = static_cast<uint32_t>(g_board.vertices.size());
     if (g_replay.active ? !ReplayBoard(total) && g_api.board_pose(g_session, g_board.posed.data(), total) != static_cast<int>(total)
-                        : g_api.board_pose(g_session, g_board.posed.data(), total) != static_cast<int>(total)) {
+                        : g_board.posedFrame != CTimer::m_FrameCounter && g_api.board_pose(g_session, g_board.posed.data(), total) != static_cast<int>(total)) {
         if (!g_board.failedLogged) Log("sk_board_pose failed: %s", g_api.last_error());
         g_board.failedLogged = true;
         return;
     }
+    CacheNativeBoardShadowPose();
+
     // Lit by the lights the game set up for CJ this frame (CEntity::
     // SetupLighting runs just before CPed::Render): the time of day's
     // ambient and sun, scaled by the shade he stands in, so the board matches
@@ -4721,11 +6741,19 @@ void DrawBoard() {
         const RwV3d& at = RwFrameGetLTM(RpLightGetFrame(directional))->at; // the way the light shines
         toLight = CVector(-at.x, -at.y, -at.z);
     }
-    for (const BoardPart& part : g_board.parts) {
+    for (size_t i = 0; i < g_board.parts.size(); ++i) {
+        const BoardPart& part = g_board.parts[i];
+        // The converted retail board exports deck, truck, then wheel material.
+        int color = g_board.parts.size() == 3 && i == 0 ? g_kit.choice[DeckColor]
+                  : g_board.parts.size() == 3 && i == 2 ? g_kit.choice[WheelColor] : 0;
+        const BoardColor& tint = kBoardColors[color];
+        const float rgb[] = {tint.red, tint.green, tint.blue};
         for (uint32_t k = 0; k < part.count; k++) {
             const float* p = &g_board.posed[static_cast<size_t>(part.first + k) * 6];
             float facing = std::fmax(0.f, p[3] * toLight.x + p[4] * toLight.y + p[5] * toLight.z);
-            auto channel = [&](int i) { return static_cast<DWORD>(std::fmin(1.f, ambient[i] + direct[i] * facing) * 255.f); };
+            auto channel = [&](int i) {
+                return static_cast<DWORD>(std::fmin(1.f, ambient[i] + direct[i] * facing) * rgb[i] * 255.f);
+            };
             g_board.vertices[part.first + k] = {p[0], p[1], p[2], D3DCOLOR_XRGB(channel(0), channel(1), channel(2)),
                                                 part.uvs[k * 2], part.uvs[k * 2 + 1]};
         }
@@ -4740,6 +6768,454 @@ void DrawBoard() {
                                        part.indices.data(), D3DFMT_INDEX16, &g_board.vertices[part.first], sizeof(BoardVertex));
     }
     saved->Apply();
+}
+
+#include "skater_shadows.h"
+
+struct NativeBoardCasterCache {
+    RpGeometry* geometry=nullptr;
+    RpAtomic* atomic=nullptr;
+    RwFrame* frame=nullptr;
+
+    size_t vertexCount=0;
+    std::vector<uint16_t> topology;
+
+    unsigned builds=0;
+};
+
+static NativeBoardCasterCache g_nativeBoardCaster;
+
+static void ReleaseNativeBoardCaster() {
+    auto& c=g_nativeBoardCaster;
+
+    if(c.atomic)RpAtomicDestroy(c.atomic);
+    if(c.frame)RwFrameDestroy(c.frame);
+    if(c.geometry)RpGeometryDestroy(c.geometry);
+
+    c.atomic=nullptr;
+    c.frame=nullptr;
+    c.geometry=nullptr;
+    c.vertexCount=0;
+    c.topology.clear();
+}
+
+static bool CaptureBoardWithNativeClump(
+    CPed* ped,
+    CRealTimeShadow* shadow,
+    RwTexture*& texture
+) {
+    static DWORD lastFailure=0;
+
+    auto fail=[&](int stage) {
+        const DWORD now=GetTickCount();
+
+        if(now-lastFailure>=2000) {
+            lastFailure=now;
+
+            Log(
+                "NativeBoardCacheFailed stage=%d",
+                stage
+            );
+        }
+
+        return false;
+    };
+
+    if(!ped ||
+        !shadow ||
+        shadow->m_pOwner!=ped ||
+        shadow->m_nRwObjectType!=2 ||
+        !ped->m_pRwClump ||
+        g_nativeBoardShadowPed!=ped ||
+        g_nativeBoardShadowVertices.empty())
+        return fail(1);
+
+    const unsigned age=
+        CTimer::m_FrameCounter-g_nativeBoardShadowFrame;
+
+    if(age>3)return fail(2);
+
+    const size_t count=
+        g_nativeBoardShadowVertices.size();
+
+    if(count>65535)return fail(3);
+
+    const CVector position=ped->GetPosition();
+
+    const float shift=
+        (position-g_nativeBoardShadowPosition).Magnitude();
+
+    if(!std::isfinite(shift) || shift>4.f)
+        return fail(4);
+
+    LARGE_INTEGER prepareStart{},prepareEnd{};
+
+    QueryPerformanceCounter(&prepareStart);
+
+    // Reuse the CPU index buffer as well.
+    static std::vector<uint16_t> indices;
+
+    indices.clear();
+
+    for(const auto& part:g_board.parts) {
+        if(part.indices.size()%3!=0)
+            return fail(5);
+
+        for(auto index:part.indices) {
+            const size_t v=
+                static_cast<size_t>(part.first)+index;
+
+            if(index>=part.count || v>=count)
+                return fail(6);
+
+            indices.push_back(
+                static_cast<uint16_t>(v)
+            );
+        }
+    }
+
+    if(indices.empty())return fail(7);
+
+    auto& c=g_nativeBoardCaster;
+
+    const bool rebuild=
+        !c.geometry ||
+        !c.atomic ||
+        !c.frame ||
+        c.vertexCount!=count ||
+        c.topology!=indices;
+
+    if(rebuild) {
+        ReleaseNativeBoardCaster();
+
+        c.geometry=RpGeometryCreate(
+            static_cast<RwInt32>(count),
+            static_cast<RwInt32>(indices.size()/3),
+            rpGEOMETRYPOSITIONS
+        );
+
+        if(!c.geometry)return fail(8);
+
+        RpMaterial* material=RpMaterialCreate();
+
+        if(!material) {
+            ReleaseNativeBoardCaster();
+            return fail(9);
+        }
+
+        auto* triangles=
+            RpGeometryGetTriangles(c.geometry);
+
+        for(size_t i=0;i<indices.size()/3;++i) {
+            auto& triangle=triangles[i];
+
+            triangle.vertIndex[0]=indices[i*3];
+            triangle.vertIndex[1]=indices[i*3+1];
+            triangle.vertIndex[2]=indices[i*3+2];
+
+            RpGeometryTriangleSetMaterial(
+                c.geometry,&triangle,material
+            );
+        }
+
+        RpMaterialDestroy(material);
+
+        c.atomic=RpAtomicCreate();
+        c.frame=RwFrameCreate();
+
+        if(!c.atomic || !c.frame) {
+            ReleaseNativeBoardCaster();
+            return fail(10);
+        }
+
+        c.vertexCount=count;
+        c.topology=indices;
+    } else {
+        // Only the animated positions need updating.
+        if(!RpGeometryLock(
+            c.geometry,rpGEOMETRYLOCKVERTICES
+        )) {
+            ReleaseNativeBoardCaster();
+            return fail(11);
+        }
+    }
+
+    auto* morph=
+        RpGeometryGetMorphTarget(c.geometry,0);
+
+    if(!morph) {
+        ReleaseNativeBoardCaster();
+        return fail(12);
+    }
+
+    auto* vertices=RpMorphTargetGetVertices(morph);
+
+    if(!vertices) {
+        ReleaseNativeBoardCaster();
+        return fail(13);
+    }
+
+    CVector center(0.f,0.f,0.f);
+
+    for(size_t i=0;i<count;++i) {
+        const CVector local=
+            g_nativeBoardShadowVertices[i]-
+            g_nativeBoardShadowPosition;
+
+        vertices[i]={local.x,local.y,local.z};
+
+        center+=local;
+    }
+
+    center=center*(1.f/static_cast<float>(count));
+
+    float radius=0.f;
+
+    for(size_t i=0;i<count;++i) {
+        const CVector p(
+            vertices[i].x,
+            vertices[i].y,
+            vertices[i].z
+        );
+
+        radius=std::max(
+            radius,(p-center).Magnitude()
+        );
+    }
+
+    RwSphere sphere{};
+    sphere.center={center.x,center.y,center.z};
+    sphere.radius=radius+0.01f;
+
+    RpMorphTargetSetBoundingSphere(morph,&sphere);
+
+    if(!RpGeometryUnlock(c.geometry)) {
+        ReleaseNativeBoardCaster();
+        return fail(14);
+    }
+
+    if(rebuild) {
+        RpAtomicSetFrame(c.atomic,c.frame);
+        ++c.builds;
+    }
+
+    RpAtomicSetGeometry(c.atomic,c.geometry,0);
+
+    RwV3d translation={
+        position.x,position.y,position.z
+    };
+
+    RwFrameTranslate(
+        c.frame,&translation,rwCOMBINEREPLACE
+    );
+
+    RwFrameUpdateObjects(c.frame);
+
+    QueryPerformanceCounter(&prepareEnd);
+
+    // Preserve the proven SilentPatch-compatible capture.
+    RpClump* clump=ped->m_pRwClump;
+
+    if(!RpClumpAddAtomic(clump,c.atomic))
+        return fail(15);
+
+    texture=shadow->Update();
+
+    RpClumpRemoveAtomic(clump,c.atomic);
+
+    // Keep the detached geometry available for reuse.
+
+    char trace[8]={};
+    static unsigned lastReport=~0u;
+
+    if(GetEnvironmentVariableA(
+        "SK_SHADOW_TRACE",trace,sizeof trace
+    ) && trace[0]=='1' &&
+        (lastReport==~0u ||
+         CTimer::m_FrameCounter-lastReport>=120u))
+    {
+        lastReport=CTimer::m_FrameCounter;
+
+        LARGE_INTEGER frequency{};
+
+        QueryPerformanceFrequency(&frequency);
+
+        const double prepareMs=
+            frequency.QuadPart>0
+            ? 1000.0*
+              static_cast<double>(
+                  prepareEnd.QuadPart-
+                  prepareStart.QuadPart
+              )/
+              static_cast<double>(frequency.QuadPart)
+            : 0.0;
+
+        Log(
+            "NativeBoardCache attached=1 builds=%u rebuilt=%d vertices=%zu triangles=%zu prepareMs=%.3f",
+            c.builds,
+            rebuild?1:0,
+            count,
+            indices.size()/3,
+            prepareMs
+        );
+    }
+
+    return true;
+}
+static void SubmitNativeBoardShadow(
+    CPed* ped,CRealTimeShadow* shadow
+) {
+    if(!ped || !shadow ||
+        !shadow->m_pLight ||
+        g_nativeBoardShadowPed!=ped ||
+        g_nativeBoardShadowVertices.empty() ||
+        g_replay.active ||
+        ped->m_nAreaCode!=0)
+        return;
+
+    const unsigned age=
+        CTimer::m_FrameCounter-g_nativeBoardShadowFrame;
+
+    if(age>3)return;
+
+    static unsigned submittedFrame=~0u;
+
+    if(submittedFrame==CTimer::m_FrameCounter)
+        return;
+
+    auto* lightFrame=RpLightGetFrame(shadow->m_pLight);
+
+    if(!lightFrame)return;
+
+    const auto* lightMatrix=RwFrameGetLTM(lightFrame);
+
+    if(!lightMatrix)return;
+
+    // Native shadow-light direction.
+
+    CVector direction(
+        -lightMatrix->at.x,
+        -lightMatrix->at.y,
+        -lightMatrix->at.z
+    );
+
+    if(direction.z<0.f)
+        direction=direction*(-1.f);
+
+    direction=Normalised(
+        direction,CVector(0.f,0.f,1.f)
+    );
+
+    // Prevent extreme horizon stretching.
+
+    const float hour =
+        static_cast<float>(CClock::ms_nGameClockHours) +
+        static_cast<float>(CClock::ms_nGameClockMinutes)/60.f;
+
+    auto smoothDay=[](float x) {
+        x=std::clamp(x,0.f,1.f);
+        return x*x*(3.f-2.f*x);
+    };
+
+    const float daylight =
+        smoothDay((hour-5.5f)/1.5f) *
+        smoothDay((19.5f-hour)/1.5f);
+
+    const float minimumZ =
+        0.20f*daylight + 0.55f*(1.f-daylight);
+
+    if(direction.z < minimumZ) {
+        const float horizontal =
+            std::sqrt(
+                direction.x*direction.x +
+                direction.y*direction.y
+            );
+
+        if(horizontal>0.0001f) {
+            const float scale =
+                std::sqrt(1.f-minimumZ*minimumZ) /
+                horizontal;
+
+            direction.x *= scale;
+            direction.y *= scale;
+            direction.z = minimumZ;
+        }
+    }
+
+    direction=Normalised(
+        direction,CVector(0.f,0.f,1.f)
+    );
+
+    const CVector shift=
+        ped->GetPosition()-g_nativeBoardShadowPosition;
+
+    const float distance=shift.Magnitude();
+
+    if(!std::isfinite(distance) || distance>4.f)
+        return;
+
+    const int strength=std::clamp(
+        static_cast<int>(
+            shadow->m_nIntensity *
+            (0.65f*daylight + 0.22f*(1.f-daylight))
+        ),
+        0,75
+    );
+
+    if(strength<=0)return;
+
+    auto& board=g_boardShadow;
+
+    board.points.clear();
+    board.triangles.clear();
+
+    for(const auto& p:g_nativeBoardShadowVertices)
+        board.points.push_back(p+shift);
+
+    for(const auto& part:g_board.parts) {
+        for(auto idx:part.indices) {
+            const size_t vertex=
+                static_cast<size_t>(part.first)+idx;
+
+            if(idx>=part.count ||
+                vertex>=board.points.size())
+                return;
+
+            board.triangles.push_back(
+                static_cast<uint32_t>(vertex)
+            );
+        }
+    }
+
+    submittedFrame=CTimer::m_FrameCounter;
+
+    const bool rendered=RenderSoftCaster(
+        board,direction,strength
+    );
+
+    static unsigned lastBoardReport=~0u;
+
+    char trace[8]={};
+
+    if(GetEnvironmentVariableA(
+        "SK_SHADOW_TRACE",trace,sizeof trace
+    ) && trace[0]=='1' &&
+        (lastBoardReport==~0u ||
+         CTimer::m_FrameCounter-lastBoardReport>=120u))
+    {
+        lastBoardReport=CTimer::m_FrameCounter;
+
+        Log(
+            "NativeBoardShadow rendered=%d age=%u vertices=%zu strength=%d direction=(%.3f,%.3f,%.3f)",
+            rendered?1:0,
+            age,
+            board.points.size(),
+            strength,
+            direction.x,
+            direction.y,
+            direction.z
+        );
+    }
 }
 
 // The device states DrawBoard sets.
@@ -4818,6 +7294,9 @@ constexpr float kRollGain[kGrounds] = {0.55f, 0.6f, 0.6f, 0.45f, 0.6f, 0.5f};
 struct SkateSounds {
     bool ready = false;
     std::vector<int> pop, flip, flipFast, land, seam, bail, body, board; // clips
+    std::vector<int> pushShoe;
+    uint32_t pushContacts[2] = {};
+    bool havePush = false;
     int roll[kGrounds][2];         // loops per ground: rolling fast, slow (-1: none)
     float rollVolume[kGrounds][2] = {};
     std::vector<int> grinds[2];    // loops: concrete, metal
@@ -4884,6 +7363,8 @@ void LoadSounds() {
     s.bail = LoadClips(dir, L"bail");
     s.body = LoadClips(dir, L"body");
     s.board = LoadClips(dir, L"board");
+    s.pushShoe = LoadClips(dir, L"push_shoe");
+    Log("Sounds: %zu native skate-shoe push clips",s.pushShoe.size());
     static const wchar_t* const rolls[kGrounds] = {L"roll_concrete", L"roll_asphalt", L"roll_brick", L"roll_grass", L"roll_wood", L"roll_metal"};
     int loops = 0;
     for (int g = 0; g < kGrounds; g++) {
@@ -5133,6 +7614,7 @@ void SilenceSounds() {
     }
     s.passing.clear();
     s.haveLast = false;
+    s.havePush = false;
     s.boardAt = 0;
 }
 
@@ -5246,7 +7728,7 @@ void UpdateFeel(float dt, const SkFeedback& f, float speed, const CVector& feet)
     else s.passing.clear();
 }
 
-void UpdateSounds(float dt, const SkFeedback& f, const CVector* atFeet = nullptr) { // atFeet: a replay's (else the skater's now)
+void UpdateSounds(float dt, const SkFeedback& f, const CVector* atFeet = nullptr, const SkPushState* replayPush = nullptr) { // atFeet: a replay's (else the skater's now)
     SkateSounds& s = g_sfx;
     if (!s.ready) return;
     const float* r = g_skate.pose.root;
@@ -5256,6 +7738,24 @@ void UpdateSounds(float dt, const SkFeedback& f, const CVector* atFeet = nullptr
     bool riding = f.state >= 100 && f.state <= 105, air = f.state >= 200 && f.state <= 202;
     bool grinding = f.state >= 400 && f.state <= 405, bailing = f.state == 300;
     ULONGLONG now = GetTickCount64();
+    SkPushState push{};
+    bool havePush = replayPush != nullptr;
+    if(replayPush) push=*replayPush;
+    else if(!g_replay.active) havePush=g_api.push_state(g_session,&push)==0;
+    if(havePush) {
+        for(int side=0;side<2;++side) {
+            // Counters survive native ticks between host updates. Rewinding a
+            // replay/restarting only re-baselines; it never emits catch-up taps.
+            uint32_t delta=push.contacts[side]-s.pushContacts[side];
+            if(s.havePush && delta>0 && delta<8 && riding) {
+                float gain=0.48f+0.18f*Ramp(push.speed,0.f,8.5f);
+                g_sound.Play(PickClip(s.pushShoe),gain,std::uniform_real_distribution<float>(0.96f,1.04f)(s.rng));
+                if(g_logSounds)Log("Sound: push shoe side %d counter %u delta %u speed %.2f",side,push.contacts[side],delta,push.speed);
+            }
+            s.pushContacts[side]=push.contacts[side];
+        }
+        s.havePush=true;
+    }
     if ((riding || grinding) && now >= s.probeAt) {
         ProbeGround(feet);
         s.probeAt = now + 120;
@@ -7165,7 +9665,7 @@ void Start(CPlayerPed* ped) {
     PlaceCJ(ped);
     Log("Skating started at %.2f %.2f %.2f (ground %s, %s), CJ speed %.1f m/s, heading %.2f", pos.x, pos.y, feetZ,
         found ? "found" : "guessed", airborne ? "airborne" : "standing", horizontal, ped->GetHeading());
-    Message("Skating. Press " + ToggleKeyIcon() + " or {L3} + {R3} to get off.");
+    Message("Skate: {Y} gets on/off the board. " + ToggleKeyIcon() + " or {L3} + {R3} returns to GTA.");
 }
 
 // Car hits. Stopped and slow cars (under kCarMovingSpeed) are part of Skate's
@@ -7958,7 +10458,7 @@ struct AutoTest {
     float stepTime = 0.f; // game time the skater hasn't stepped yet (s)
     int wanted = 0;       // a wanted level the script asked for (police are off otherwise)
     int menuTour = 0;     // frames into a menutour (0: none under way)
-    int menuSaved[kMenuOptions] = {-1, -1, -1, -1, -1, -1, -1, -1}; // the player's settings, put back when the test ends
+    std::array<int, kMenuOptions> menuSaved = [] { std::array<int, kMenuOptions> v; v.fill(-1); return v; }();
 } g_test;
 
 bool TestRunning() {
@@ -7988,7 +10488,7 @@ void FinishTest(const char* why) {
 
 // Where CJ's feet are, and which way the board (or CJ) points along the ground.
 void TestSubject(CPlayerPed* ped, CVector& feet, CVector& forward) {
-    if (g_skate.active) {
+    if (g_skate.active && !g_replay.active) {
         const float* r = g_skate.pose.root;
         feet = CVector(r[12], r[13], r[14]);
         forward = CVector(-r[4], -r[5], 0.f); // the root's -Y (see PlaceCJ)
@@ -8011,7 +10511,10 @@ CamPose OrbitPose(CPlayerPed* ped, const TestCommand& c, float degrees) {
     // aim=<bone ID>: at that bone, as last drawn.
     RpHAnimHierarchy* h = c.aim && g_rig.ready && ped->m_pRwClump ? GetAnimHierarchyFromSkinClump(ped->m_pRwClump) : nullptr;
     int bone = h ? RpHAnimIDGetIndex(h, c.aim) : -1;
-    if (c.aim == 24 || c.aim == 34) { // the hands as drawn (sk_rig_pose's have no aiming arms)
+    if (g_replay.active && bone >= 0 && bone < h->numNodes) {
+        const auto& pos=RpHAnimHierarchyGetMatrixArray(h)[bone].pos;
+        target=CVector(pos.x,pos.y,pos.z);
+    } else if (c.aim == 24 || c.aim == 34) { // the hands as drawn (sk_rig_pose's have no aiming arms)
         target = g_drawnHand[c.aim == 34 ? 1 : 0];
     } else if (bone >= 0 && bone < g_rig.bones) {
         const float* m = &g_rig.matrices[static_cast<size_t>(bone) * 16];
@@ -8156,6 +10659,10 @@ void MenuTourFrame() {
     if (t == 74) press(2, 1, false);  // trucks: one tighter
     if (t == 76) press(2, 1, false);  // and another
     if (t == 78 && g_test.menuTour) m.m_nCurrentMenuEntry = 2;
+    if (t == 80) press(8, 1, false); // Pose: Stiff -> Slouch, through native menu input
+    if (t == 85) MenuPhoto("menu-pose-slouch");
+    if (t == 87) press(8, 1, false); // Slouch -> Buff
+    if (t == 92) MenuPhoto("menu-pose-buff");
     if (!g_test.menuTour) return;
     if (t == 95) MenuPhoto("menu-changed");
     // Back on Options, the borrowed page must be GTA's question again (only
@@ -8235,7 +10742,7 @@ void StartCommand(const TestCommand& c, CPlayerPed* ped) {
             if (g_test.menuSaved[i] < 0) g_test.menuSaved[i] = g_menuOptions[i].value;
         }
         // Start from the defaults: Easy, High, the middle bar, traffic bumps off, auto icons.
-        const int defaults[kMenuOptions] = {0, 0, 4, 0, 0, 0, 0, 0};
+        const int defaults[kMenuOptions] = {0, 0, 4, 0, 0, 0, 0, 0, 0};
         for (int i = 0; i < kMenuOptions; i++) {
             if (g_menuOptions[i].value != defaults[i]) OnMenuOption(i, g_menuOptions[i].value = defaults[i]);
         }
@@ -8290,6 +10797,18 @@ void StartCommand(const TestCommand& c, CPlayerPed* ped) {
         if (ped->m_pPlayerData) ped->m_pPlayerData->m_nChosenWeapon = ped->m_nSelectedWepSlot;
         Log("Test: weapon %d (slot %d), ammo %u", static_cast<int>(type), ped->m_nSelectedWepSlot, ped->m_aWeapons[ped->m_nSelectedWepSlot].m_nAmmoTotal);
         return;
+    }
+    case Kind::Despawn: {
+        if(g_replay.active) { FinishTest("despawn during replay is not supported"); return; }
+        for(int ref:g_test.peds) if(auto* p=CPools::GetPed(ref)) CPopulation::RemovePed(p);
+        g_test.peds.clear();
+        if(auto* car=g_test.lastCar;car && CPools::ms_pVehiclePool->IsObjectValid(car)) {
+            if(g_test.driven==car)g_test.driven=nullptr;
+            if(g_test.cruise==car)g_test.cruise=nullptr;
+            CWorld::Remove(car); delete car;
+        }
+        g_test.lastCar=nullptr;
+        Log("Test: despawned test actors"); return;
     }
     case Kind::Ped: {
         int model = static_cast<int>(c.args[0]);
@@ -8360,6 +10879,19 @@ void StartCommand(const TestCommand& c, CPlayerPed* ped) {
             Log("Test: ped %d %s, health %.0f%s", ref, p ? (p->IsAlive() ? "alive" : "dead") : "gone", p ? p->m_fHealth : 0.f, pose.c_str());
         }
         return;
+    case Kind::Gesture:
+        g_kit.choice[static_cast<int>(c.args[1])] = static_cast<int>(c.args[0]) + 1;
+        Log("Test: gesture case id=%d slot=%d", static_cast<int>(c.args[0]), static_cast<int>(c.args[1]));
+        return;
+    case Kind::CheckGesture: {
+        SkCharacterState native{};
+        const int expected = static_cast<int>(c.args[0]);
+        const bool ok = g_skate.active && g_api.character_state(g_session, &native) == 0 && native.gesture == expected;
+        Log("Test: gesture check expected=%d actual=%d state=%u board=%u stage=%d owner=%d %s",
+            expected,native.gesture,native.state,native.board_held,native.stage,native.hands,ok ? "PASS" : "FAIL");
+        if (!ok) FinishTest("gesture assertion failed");
+        return;
+    }
     case Kind::AimHold:
         g_aim.testButtons = c.buttons;
         g_aim.testRight[0] = c.right[0];
@@ -8585,6 +11117,13 @@ void StartCommand(const TestCommand& c, CPlayerPed* ped) {
     case Kind::Skill:
         CStats::SetStatValue(static_cast<unsigned short>(c.args[0]), c.args[1]);
         Log("Test: stat %d set to %.0f", static_cast<int>(c.args[0]), c.args[1]);
+        // Test-only body comparison; never write a save or rebuild a live rig.
+        if ((c.args[0] == 21 || c.args[0] == 23) && !g_skate.active) {
+            if (auto* player = FindPlayerPed(-1)) CClothes::RebuildPlayer(player, false);
+            // The allocator may reuse a clump address for the rebuilt body.
+            g_rig.ready = false;
+            g_rig.clump = nullptr;
+        }
         return;
     case Kind::GtaAnim: { // GTA's own animation held on CJ (on foot): a reference pose; pedRenderEvent logs the guns' roll
         CPlayerPed* p = FindPlayerPed(-1);
@@ -9656,7 +12195,7 @@ void UpdateAim(CPlayerPed* ped, float dt) {
     WORD buttons = havePad ? p.wButtons : 0, pressed = buttons & ~a.buttons;
     a.buttons = buttons;
     bool lb = (buttons & XINPUT_GAMEPAD_LEFT_SHOULDER) != 0;
-    if (!lb && !g_drop.open && (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))) {
+    if (!lb && !g_drop.open && !g_kit.gesturePressed && (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))) {
         CycleWeapon(ped, (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : -1);
     }
     SkFeedback f{};
@@ -10563,6 +13102,19 @@ void SkipToMarker(bool next) {
     r.t = to, r.playing = false;
 }
 
+void ReplaySaveCar(CVehicle* car,int recording=-1,bool standIn=false) {
+    if(!car || !car->m_matrix) return;
+    int ref=CPools::GetVehicleRef(car);
+    auto& saved=g_replay.savedCars;
+    if(std::any_of(saved.begin(),saved.end(),[&](const ReplayCar& c){return c.ref==ref;}))return;
+    ReplayCar c{}; c.ref=ref; c.recRef=recording<0?ref:recording; c.standIn=standIn;
+    CopyMatrix(*car->m_matrix,c.matrix);
+    c.move=car->m_vecMoveSpeed; c.turn=car->m_vecTurnSpeed; c.visible=car->bIsVisible;
+    c.createdBy=car->m_nCreatedBy; c.fadeOut=car->bFadeOut;
+    car->m_nCreatedBy=MISSION_VEHICLE;
+    saved.push_back(c);
+}
+
 // Peds in replays (option B part 2). Saved as they are when it opens.
 void ReplaySavePed(CPed* p) {
     Replay& r = g_replay;
@@ -10624,7 +13176,7 @@ void ReplayPosePed(CPed* p, ReplaySavedPed& saved, const ReplayPed& a, const Rep
             for (int j = 0; j < b->anims; j++) {
                 const ReplayPedAnim& pb = b->anim[j];
                 if (pb.id != pa.id || pb.group != pa.group) continue;
-                if (pb.time >= pa.time) time += (pb.time - pa.time) * w; // (looped round: the earlier tick's)
+                time = skate_replay::AnimationTime(pa.time,pb.time,an->m_pHierarchy ? an->m_pHierarchy->m_fTotalTime : 0.f,an->m_bLooped,w);
                 blend += (pb.blend - pa.blend) * w;
             }
         }
@@ -10747,32 +13299,40 @@ void OpenReplay() {
     r.savedRadar = CHud::bScriptDontDisplayRadar; // the HUD flag leaves the radar (test 2026-10-12)
     CHud::bScriptDontDisplayRadar = true;
     r.savedCars.clear(); // the cars it moves, as they are now (put back on closing)
-    for (size_t i = 0; i < r.count; i++) {
-        const ReplayFrame& f = r.frames[(r.oldest + i) % r.frames.size()];
-        for (int k = 0; k < f.cars; k++) {
-            int ref = f.carRef[k];
-            if (std::any_of(r.savedCars.begin(), r.savedCars.end(), [ref](const ReplayCar& c) { return c.ref == ref; })) continue;
-            CVehicle* car = CPools::GetVehicle(ref);
-            if (!car || !car->m_matrix) continue;
-            ReplayCar saved{ref, {}, car->m_vecMoveSpeed, car->m_vecTurnSpeed, car->bIsVisible};
-            CopyMatrix(*car->m_matrix, saved.matrix);
-            r.savedCars.push_back(saved);
+    // Save all live traffic, including cars at earlier places along the route.
+    // Missing traffic gets a model-correct temporary vehicle without the script
+    // spawner's ClearSpaceForMissionEntity (which would delete nearby actors).
+    for(int i=0;CPools::ms_pVehiclePool && i<CPools::ms_pVehiclePool->m_nSize;++i)
+        if(auto* car=CPools::ms_pVehiclePool->GetAt(i)) ReplaySaveCar(car);
+    struct MissingCar { int ref,model; const float* matrix; const uint8_t* colour; };
+    std::vector<MissingCar> missingCars;
+    for(size_t i=0;i<r.count;++i) {
+        const auto& f=r.frames[(r.oldest+i)%r.frames.size()];
+        for(int k=0;k<f.cars;++k) {
+            auto* live=CPools::GetVehicle(f.carRef[k]);
+            if(live && live->m_nModelIndex==f.carModel[k]) continue;
+            if(std::any_of(missingCars.begin(),missingCars.end(),[&](const auto& c){return c.ref==f.carRef[k];}))continue;
+            missingCars.push_back({f.carRef[k],f.carModel[k],f.car[k],f.carColour[k]});
         }
     }
-    // Part 2: the cars and peds about him now that weren't recorded then are
-    // hidden at those moments (a car that drove up later isn't there yet), and
-    // the recorded peds are posed: all of them saved as they are.
-    CVector here = g_skate.ped ? g_skate.ped->GetPosition() : CVector(0.f, 0.f, 0.f);
-    const float hideRange = kReplayCarRange + 30.f;
-    for (int i = 0; CPools::ms_pVehiclePool && i < CPools::ms_pVehiclePool->m_nSize; i++) {
-        CVehicle* car = CPools::ms_pVehiclePool->GetAt(i);
-        if (!car || !car->m_matrix || (car->GetPosition() - here).Magnitude() > hideRange) continue;
-        int ref = CPools::GetVehicleRef(car);
-        if (std::any_of(r.savedCars.begin(), r.savedCars.end(), [ref](const ReplayCar& c) { return c.ref == ref; })) continue;
-        ReplayCar saved{ref, {}, car->m_vecMoveSpeed, car->m_vecTurnSpeed, car->bIsVisible};
-        CopyMatrix(*car->m_matrix, saved.matrix);
-        r.savedCars.push_back(saved);
+    for(const auto& c:missingCars) CStreaming::RequestModel(c.model,0);
+    if(!missingCars.empty()) CStreaming::LoadAllRequestedModels(false);
+    int carsMade=0;
+    for(const auto& c:missingCars) {
+        if(CStreaming::ms_aInfoForModel[c.model].m_nLoadState!=LOADSTATE_LOADED ||
+           CPools::ms_pVehiclePool->GetNoOfFreeSpaces()<=8)continue;
+        auto* car=CCarCtrl::GetNewVehicleDependingOnCarModel(c.model,MISSION_VEHICLE);
+        if(!car)continue;
+        car->GetMatrix();
+        SetMatrix(*car->m_matrix,c.matrix);
+        car->m_nPrimaryColor=c.colour[0]; car->m_nSecondaryColor=c.colour[1];
+        car->m_nTertiaryColor=c.colour[2]; car->m_nQuaternaryColor=c.colour[3];
+        car->bUsesCollision=false; car->bApplyGravity=false; car->bDisableMoveForce=true;
+        car->m_nStatus=STATUS_ABANDONED;
+        car->UpdateRwMatrix(); car->UpdateRwFrame(); CWorld::Add(car);
+        ReplaySaveCar(car,c.ref,true); ++carsMade;
     }
+    if(!missingCars.empty()) Log("Replay: %d of %zu deleted vehicles stood in for",carsMade,missingCars.size());
     r.savedPeds.clear();
     std::vector<const ReplayPed*> missing; // recorded peds GTA has deleted since (skated away from: user 2026-10-12)
     for (size_t i = 0; i < r.count; i++) {
@@ -10794,7 +13354,8 @@ void OpenReplay() {
     if (!missing.empty()) CStreaming::LoadAllRequestedModels(false);
     int standIns = 0;
     for (const ReplayPed* m : missing) {
-        if (CStreaming::ms_aInfoForModel[m->model].m_nLoadState != LOADSTATE_LOADED) continue;
+        if (CStreaming::ms_aInfoForModel[m->model].m_nLoadState != LOADSTATE_LOADED ||
+            CPools::ms_pPedPool->GetNoOfFreeSpaces()<=8) continue;
         CVector at(m->matrix[9], m->matrix[10], m->matrix[11]);
         CPed* p = CPopulation::AddPed(static_cast<ePedType>(m->type), static_cast<unsigned int>(m->model), at, false);
         if (!p || !p->m_matrix) continue;
@@ -10808,13 +13369,7 @@ void OpenReplay() {
     if (!missing.empty()) Log("Replay: %d of %zu deleted peds stood in for", standIns, missing.size());
     for (int i = 0; CPools::ms_pPedPool && i < CPools::ms_pPedPool->m_nSize; i++) {
         CPed* p = CPools::ms_pPedPool->GetAt(i);
-        if (p && p != g_skate.ped && p->m_matrix && (p->GetPosition() - here).Magnitude() <= hideRange) ReplaySavePed(p);
-    }
-    for (ReplayCar& c : r.savedCars) { // kept from GTA's traffic clean-up while it shows
-        if (CVehicle* car = CPools::GetVehicle(c.ref)) {
-            c.createdBy = car->m_nCreatedBy, c.fadeOut = car->bFadeOut;
-            car->m_nCreatedBy = 2; // MISSION_VEHICLE
-        }
+        if (p && p != g_skate.ped && p->m_matrix) ReplaySavePed(p);
     }
     r.openPeds.clear(), r.openCars.clear(), r.extraPeds.clear(), r.extraCars.clear();
     for (int i = 0; CPools::ms_pPedPool && i < CPools::ms_pPedPool->m_nSize; i++)
@@ -10869,9 +13424,11 @@ void CloseReplay(const char* why) {
     CTimer::ms_fTimeScale = r.savedScale;
     CTheScripts::bDisplayHud = r.savedHud;
     CHud::bScriptDontDisplayRadar = r.savedRadar;
+    ReplayRestorePeds();
     for (const ReplayCar& c : r.savedCars) {
         CVehicle* car = CPools::GetVehicle(c.ref);
         if (!car || !car->m_matrix) continue;
+        if(c.standIn) { CWorld::Remove(car); delete car; continue; }
         SetMatrix(*car->m_matrix, c.matrix);
         car->m_vecMoveSpeed = c.move;
         car->m_vecTurnSpeed = c.turn;
@@ -10883,7 +13440,6 @@ void CloseReplay(const char* why) {
         car->RemoveAndAdd();
     }
     r.savedCars.clear();
-    ReplayRestorePeds();
     for (auto& film : r.films) film.clear(), film.shrink_to_fit();
     ReleaseReplayGuns();
     std::copy(r.savedTraces, r.savedTraces + 16, GtaTraces());
@@ -10916,49 +13472,103 @@ void ReplayPlaceWorld(CPlayerPed* ped) {
     ped->UpdateRwMatrix();
     ped->UpdateRwFrame();
     ped->RemoveAndAdd();
-    for (int k = 0; k < a->cars; k++) {
-        CVehicle* car = CPools::GetVehicle(a->carRef[k]);
-        if (!car || !car->m_matrix) continue;
-        const float* to = a->car[k];
-        for (int j = 0; j < b->cars; j++)
-            if (b->carRef[j] == a->carRef[k]) to = b->car[j];
-        Lerp12(a->car[k], to, w, c);
-        SetMatrix(*car->m_matrix, c);
-        car->m_vecMoveSpeed = CVector(0.f, 0.f, 0.f);
-        car->m_vecTurnSpeed = CVector(0.f, 0.f, 0.f);
-        car->UpdateRwMatrix();
-        car->UpdateRwFrame();
-        car->RemoveAndAdd();
+    for (const ReplayCar& saved : g_replay.savedCars) {
+        CVehicle* car=CPools::GetVehicle(saved.ref);
+        if(!car || !car->m_matrix)continue;
+        int ia=-1,ib=-1;
+        for(int k=0;k<a->cars;++k) if(a->carRef[k]==saved.recRef && a->carModel[k]==car->m_nModelIndex)ia=k;
+        for(int k=0;k<b->cars;++k) if(b->carRef[k]==saved.recRef && b->carModel[k]==car->m_nModelIndex)ib=k;
+        car->bIsVisible=ia>=0 && a->carVisible[ia];
+        if(ia<0)continue;
+        ReplayRoot(a->car[ia],ib<0?nullptr:b->car[ib],w,static_cast<double>(b->tick-a->tick),c);
+        SetMatrix(*car->m_matrix,c);
+        car->m_vecMoveSpeed=CVector(0.f,0.f,0.f); car->m_vecTurnSpeed=CVector(0.f,0.f,0.f);
+        car->UpdateRwMatrix(); car->UpdateRwFrame(); car->RemoveAndAdd();
     }
-    // Part 2: cars not about him at that moment are hidden; the peds posed
-    // (or hidden when they weren't there; one in a car shows with its car).
-    for (const ReplayCar& c : g_replay.savedCars) {
-        CVehicle* car = CPools::GetVehicle(c.ref);
-        if (!car) continue;
-        bool there = false;
-        for (int k = 0; k < a->cars && !there; k++) there = a->carRef[k] == c.ref;
-        car->bIsVisible = c.visible && there;
+    for (ReplaySavedPed& saved : g_replay.savedPeds) {
+        CPed* p=CPools::GetPed(saved.ref);
+        if(!p || !p->m_matrix || !p->m_pRwClump)continue;
+        const ReplayPed *pa=nullptr,*pb=nullptr;
+        for(int k=0;k<a->npcs;++k) if(a->npc[k].ref==saved.recRef && a->npc[k].model==p->m_nModelIndex)pa=&a->npc[k];
+        for(int k=0;k<b->npcs;++k) if(b->npc[k].ref==saved.recRef && b->npc[k].model==p->m_nModelIndex)pb=&b->npc[k];
+        p->bIsVisible=pa && pa->visible;
+        if(!pa)continue;
+        ReplayRoot(pa->matrix,pb?pb->matrix:nullptr,w,static_cast<double>(b->tick-a->tick),c);
+        SetMatrix(*p->m_matrix,c);
+        p->m_vecMoveSpeed=CVector(0.f,0.f,0.f);
+        ReplayPosePed(p,saved,*pa,pb,w);
+        p->UpdateRwMatrix(); p->UpdateRwFrame(); p->RemoveAndAdd();
     }
-    for (ReplaySavedPed& s : g_replay.savedPeds) {
-        CPed* p = CPools::GetPed(s.ref);
-        if (!p || !p->m_matrix || !p->m_pRwClump) continue;
-        const ReplayPed* pa = nullptr;
-        const ReplayPed* pb = nullptr;
-        for (int k = 0; k < a->npcs && !pa; k++) if (a->npc[k].ref == s.recRef) pa = &a->npc[k];
-        for (int k = 0; k < b->npcs && !pb; k++) if (b->npc[k].ref == s.recRef) pb = &b->npc[k];
-        if (!pa) {
-            p->bIsVisible = s.visible && p->bInVehicle && p->m_pVehicle && p->m_pVehicle->bIsVisible;
-            continue;
+}
+
+void ReplayRenderPed(CPed* ped) {
+    if(!g_replay.active || ped==g_skate.ped || !ped->m_pRwClump)return;
+    const ReplayFrame *a,*b; float w;
+    if(!ReplayFramesAt(ReplayTick(),a,b,w))return;
+    for(auto& saved:g_replay.savedPeds) {
+        if(saved.ref!=CPools::GetPedRef(ped))continue;
+        const ReplayPed *pa=nullptr,*pb=nullptr;
+        for(int k=0;k<a->npcs;++k)if(a->npc[k].ref==saved.recRef)pa=&a->npc[k];
+        for(int k=0;k<b->npcs;++k)if(b->npc[k].ref==saved.recRef)pb=&b->npc[k];
+        if(!pa || pa->model!=ped->m_nModelIndex)return;
+        ReplayPosePed(ped,saved,*pa,pb,w);
+        RpAnimBlendClumpUpdateAnimations(ped->m_pRwClump,0.f,true);
+        float root[12]; ReplayRoot(pa->matrix,pb?pb->matrix:nullptr,w,static_cast<double>(b->tick-a->tick),root);
+        SetMatrix(ped->GetMatrix(),root); ped->UpdateRwMatrix(); ped->UpdateRwFrame();
+        RpHAnimHierarchy* h=GetAnimHierarchyFromSkinClump(ped->m_pRwClump);
+        if(h)RpHAnimHierarchyUpdateMatrices(h);
+        return;
+    }
+}
+
+// Test-only readback at the end of the 3D scene: checks what RenderWare
+// actually drew against the recording, after GTA's PreRender and animation.
+void ReplayAuditWorld() {
+    if(!g_replay.active || !TestRunning())return;
+    char enabled[32]{};
+    if(!GetEnvironmentVariableA("SK_REPLAY_AUDIT",enabled,sizeof enabled) || enabled[0]!='1')return;
+    static double last=-1.; double tick=ReplayTick();
+    if(std::fabs(tick-last)<0.01)return; last=tick;
+    const ReplayFrame *a,*b; float w;
+    if(!ReplayFramesAt(tick,a,b,w))return;
+    float maxPos=0.f,maxRw=0.f,maxBasis=0.f; int wrongVisibility=0,shownCars=0,shownPeds=0,missing=0,standins=0;
+    auto compare=[&](CEntity* e,const float* matrix) {
+        CVector want(matrix[9],matrix[10],matrix[11]);
+        maxPos=std::max(maxPos,(e->GetPosition()-want).Magnitude());
+        if(e->m_pRwObject) {
+            auto* frame=static_cast<RwFrame*>(rwObjectGetParent(e->m_pRwObject));
+            if(frame) {
+                auto* rw=RwFrameGetLTM(frame);
+                maxRw=std::max(maxRw,(CVector(rw->pos.x,rw->pos.y,rw->pos.z)-want).Magnitude());
+                const RwV3d* cols[]={&rw->right,&rw->up,&rw->at};
+                for(int k=0;k<3;++k) maxBasis=std::max(maxBasis,(CVector(cols[k]->x,cols[k]->y,cols[k]->z)-CVector(matrix[3*k],matrix[3*k+1],matrix[3*k+2])).Magnitude());
+            }
         }
-        p->bIsVisible = s.visible;
-        Lerp12(pa->matrix, pb ? pb->matrix : pa->matrix, w, c);
-        SetMatrix(*p->m_matrix, c);
-        p->m_vecMoveSpeed = CVector(0.f, 0.f, 0.f);
-        ReplayPosePed(p, s, *pa, pb, w);
-        p->UpdateRwMatrix();
-        p->UpdateRwFrame();
-        p->RemoveAndAdd();
+    };
+    for(const auto& saved:g_replay.savedCars) {
+        auto* car=CPools::GetVehicle(saved.ref); if(!car){++missing;continue;}
+        int ia=-1,ib=-1;
+        for(int k=0;k<a->cars;++k)if(a->carRef[k]==saved.recRef && a->carModel[k]==car->m_nModelIndex)ia=k;
+        for(int k=0;k<b->cars;++k)if(b->carRef[k]==saved.recRef && b->carModel[k]==car->m_nModelIndex)ib=k;
+        bool visible=ia>=0 && a->carVisible[ia];
+        if(car->bIsVisible!=visible)++wrongVisibility;
+        if(!visible)continue;
+        ++shownCars; if(saved.standIn)++standins;
+        float matrix[12]; ReplayRoot(a->car[ia],ib<0?nullptr:b->car[ib],w,static_cast<double>(b->tick-a->tick),matrix); compare(car,matrix);
     }
+    for(const auto& saved:g_replay.savedPeds) {
+        auto* p=CPools::GetPed(saved.ref); if(!p){++missing;continue;}
+        const ReplayPed *pa=nullptr,*pb=nullptr;
+        for(int k=0;k<a->npcs;++k)if(a->npc[k].ref==saved.recRef && a->npc[k].model==p->m_nModelIndex)pa=&a->npc[k];
+        for(int k=0;k<b->npcs;++k)if(b->npc[k].ref==saved.recRef && b->npc[k].model==p->m_nModelIndex)pb=&b->npc[k];
+        bool visible=pa && pa->visible;
+        if(p->bIsVisible!=visible)++wrongVisibility;
+        if(!visible)continue;
+        ++shownPeds; if(saved.standIn)++standins;
+        float matrix[12]; ReplayRoot(pa->matrix,pb?pb->matrix:nullptr,w,static_cast<double>(b->tick-a->tick),matrix); compare(p,matrix);
+    }
+    Log("Replay audit: tick %.3f cars %d peds %d standins %d position %.6f rw %.6f basis %.6f visibility %d missing %d",tick,shownCars,shownPeds,standins,maxPos,maxRw,maxBasis,wrongVisibility,missing);
+    if(maxPos>0.002f || maxRw>0.002f || maxBasis>0.002f || wrongVisibility || missing)FinishTest("replay placement assertion failed");
 }
 
 // The Edit Clip panel's rows (Skate 3's "Edit Clip": the clip's camera and
@@ -11276,7 +13886,7 @@ void UpdateReplay(CPlayerPed* ped) {
     bool forward = r.t > from && r.t - from < 12.f;
     if (forward && ReplayFramesAt(ReplayTick(), fa, fb, fw) && fa->haveFeedback) {
         CVector feet(fa->ped[9], fa->ped[10], fa->ped[11] - g_cfg.feetOffset);
-        UpdateSounds(dt * std::fabs(speed), fa->feedback, &feet);
+        UpdateSounds(dt * std::fabs(speed), fa->feedback, &feet, &fa->push);
         r.soundsOn = true;
     } else if (r.soundsOn) {
         SilenceSounds();
@@ -11653,6 +14263,8 @@ void RestoreSavedObjects(CPlayerPed* ped) {
     g_savedLoad.text.clear();
 }
 
+#include "customization_menu.h"
+
 void OnFrame() {
     g_perf.Frame(g_skate.active);
     CPlayerPed* ped = FindPlayerPed(-1);
@@ -11681,6 +14293,15 @@ void OnFrame() {
         g_dropper.Update(g_api, ped->GetPosition(), !g_skate.active && !ped->bInVehicle, driven);
     }
     g_drop.test = g_test.enabled;
+    if (UpdateCustomization(ped, load == Load::Ready)) {
+        BlockPlayerPad();
+        if (g_skate.active) {
+            AdvanceGesturePreview();
+            PlaceCJ(ped);
+            SilenceSounds();
+        }
+        return;
+    }
     UpdateDropMenu(ped, load == Load::Ready);
     if (g_drop.open) BlockPlayerPad(); // on foot: CJ holds still while it's open
 
@@ -11700,6 +14321,7 @@ void OnFrame() {
             {   // BACK opens the replay (user 2026-10-12; the pause menu does too)
                 XINPUT_GAMEPAD pad{};
                 bool back = !g_drop.open && ReadAimPad(pad) && (pad.wButtons & XINPUT_GAMEPAD_BACK);
+                if (back && (pad.wButtons & XINPUT_GAMEPAD_LEFT_SHOULDER)) g_replay.backHeld = true;
                 if (back && !g_replay.backHeld) OpenReplay();
                 g_replay.backHeld = back;
                 if (g_replay.active) return;
@@ -11716,7 +14338,9 @@ void OnFrame() {
                 steps = g_drop.open ? 0 : g_test.enabled ? TestStep() : g_api.update_async(g_session, dt); // paused while the dropper is open
             });
             g_perf.steps += std::max(steps, 0);
-            bool failed = !Check(steps, "sk_update") || (steps > 0 && !Check(g_api.get_pose(g_session, &g_skate.pose), "sk_get_pose"));
+            ObserveNativeGesture();
+            bool failed = !Check(steps, "sk_update") || (!g_drop.open && !Check(g_api.get_pose(g_session, &g_skate.pose), "sk_get_pose"));
+            if (!failed) ObserveNativeGesture();
             char note[600]; // the engine's own notes (a NaN guard tripped, and on what)
             while (g_api.take_note(note, sizeof note) > 0) Log("Skate engine: %s", note);
             if (failed && RecoverEngine(ped)) failed = false;
@@ -11792,6 +14416,7 @@ public:
         g_dir = path;
         g_dir.resize(g_dir.find_last_of(L"\\/"));
         LoadConfig();
+        LoadCustomization();
         Log("SanAnskateas loaded from %s", Utf8(path).c_str());
         g_dropper.trafficBumps = g_cfg.trafficBumps;
         g_dropper.keep = g_cfg.saveObjects;
@@ -11799,7 +14424,11 @@ public:
         HookSaves();
         LoadXray(g_cfg.objectsDir); // Hall of Meat's bones
         StartTestMode();
-        if (g_test.enabled) Events::drawingEvent += [] { TestGrab(); };
+        Events::drawingEvent += [] {
+            CaptureReplayCigarette();
+        };
+
+        if (g_test.enabled) Events::drawingEvent += [] { ReplayAuditWorld(); TestGrab(); };
 
         Events::initRwEvent += [] {
             Load expected = Load::NotStarted;
@@ -11810,7 +14439,9 @@ public:
         };
         Events::drawHudEvent += [] {
             RestoreGunDrawing(); // the world (and GTA's weapons) are drawn: its flag back
-            if (g_replay.active) {
+            if (g_kit.open) {
+                DrawCustomization();
+            } else if (g_replay.active) {
                 DrawReplay(); // a replay's own screen, no HUD
             } else if (g_skate.active) {
                 g_perf.Time(Perf::Overlay, [] { DrawXray(); }); // Hall of Meat: under the HUD
@@ -11822,7 +14453,7 @@ public:
                 DrawAimCrosshair();
                 DrawDropMenu();
             }
-            DrawToast();
+            if (!g_kit.open) DrawToast();
             if (g_test.enabled) TestScreen();
         };
         // Options > SAN ANSKATEAS in the pause menu.
@@ -11851,6 +14482,12 @@ public:
         // own placed objects are already waiting in g_savedLoad.)
         Events::reInitGameEvent += [] {
             Stop("a game was loaded", false);
+            g_kit.open = false;
+            g_kit.previewRow = -1;
+            g_kit.publishedGesture = -1;
+            g_kit.clothes = nullptr;
+            g_kit.clothesSaved = false;
+            g_kit.choice[SkaterOutfit] = 0;
             g_dropper.Forget(g_api);
         };
         Events::processScriptsEvent += [] { OnFrame(); };
@@ -11865,12 +14502,58 @@ public:
         };
         Events::pedRenderEvent += [](CPed* ped) {
             bool ours = g_skate.active && ped == g_skate.ped;
+            RwV3d root{};
+            if(ours)ped->GetBonePosition(root,0,false);
             if (ours) g_perf.Time(Perf::Rig, [&] { ApplyRig(ped); });
-            else ApplyRig(ped);
-            if (ours) g_perf.Time(Perf::Board, [] { DrawBoard(); });
+            else { ApplyRig(ped); ReplayRenderPed(ped); }
+
+            UpdateRastaSmoke(ped);
+            if (ours) g_perf.Time(Perf::Board, [&] { DrawBoard();
+
+                char shadowTrace[8]={};
+
+                if(GetEnvironmentVariableA(
+                    "SK_SHADOW_TRACE",
+                    shadowTrace,
+                    sizeof shadowTrace
+                ) && shadowTrace[0]=='1' &&
+                    CTimer::m_FrameCounter%120==0)
+                {
+                    auto* shadow=ped->m_pShadowData;
+
+                    if(shadow) {
+                        Log(
+                            "NativeShadow available=1 created=%d ownerMatch=%d intensity=%u objectType=%u",
+                            shadow->m_bCreated?1:0,
+                            shadow->m_pOwner==ped?1:0,
+                            static_cast<unsigned>(shadow->m_nIntensity),
+                            shadow->m_nRwObjectType
+                        );
+                    } else {
+                        Log("NativeShadow available=0");
+                    }
+                } });
         };
-        Events::d3dLostEvent += [] { ReleaseBoardStates(), ReleaseXrayStates(), ReleaseReplayEffects(); }; // before the device resets (alt-tab, resolution)
+        Events::d3dLostEvent += [] { ReleaseNativeBoardCaster(); ReleaseBoardStates(), ReleaseXrayStates(), ReleaseReplayEffects(), ReleaseSkaterShadow(); }; // before the device resets (alt-tab, resolution)
         g_cameraHooked = HookCameraProcess();
+
+        Log(
+            HookReplayShadowRoot()
+            ? "ReplayShadowRootHook installed"
+            : "ReplayShadowRootHook NOT installed"
+        );
+
+        Log(
+            HookReplayShadowProjection()
+            ? "ReplayShadowProjectionHook installed"
+            : "ReplayShadowProjectionHook NOT installed"
+        );
+
+        Log(
+            HookNativeShadowUpdate()
+            ? "NativeShadowHook installed"
+            : "NativeShadowHook NOT installed"
+        );
         Log(g_cameraHooked ? "Camera hook installed" : "Camera hook NOT installed (unexpected code at 0x52B90A); Skate camera off");
     }
 } g_plugin;

@@ -74,6 +74,7 @@ pub struct MotionHost {
     pub air_leg_physical: Option<skate_core::animation::air_leg_extension::Physical>,
     pub gesture_physical: Option<super::motion_native::GesturePhysical>,
     pub gesture_publication: Option<super::motion_character_gesture::GesturePublication>,
+    pub gesture_end_calls: u32,
     pub toggle_board_physical: Option<super::motion_toggle_board::Physical>,
     pub runout_physical: Option<super::motion_runout::Observation>,
     pub grind_physical: Option<super::motion_grind::Physical>,
@@ -144,7 +145,16 @@ pub struct MotionHost {
     next_instance: u32,
 }
 impl MotionHost {
-    pub(super) fn end_gesture_channels(&mut self) {
+    pub(crate) fn gesture_phase(&self) -> [i32; 3] {
+        if self.gesture_publication.is_none() { return [-1; 3]; }
+        self.instances.iter().find_map(|instance| match instance {
+            Instance::CharacterGesture(state) => state.phase(),
+            _ => None,
+        }).unwrap_or([-1; 3])
+    }
+
+    pub(crate) fn end_gesture_channels(&mut self) {
+        self.gesture_end_calls = self.gesture_end_calls.wrapping_add(1);
         // EndGesture nodes share the graph-wide gesture channel owner. The
         // active CharacterGesture instance is found by its operation binding.
         for instance in &mut self.instances {
@@ -232,6 +242,7 @@ impl MotionHost {
             air_leg_physical: None,
             gesture_physical: None,
             gesture_publication: None,
+            gesture_end_calls: 0,
             toggle_board_physical: None,
             runout_physical: None,
             grind_physical: None,

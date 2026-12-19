@@ -13,8 +13,8 @@ mod objects;
 mod rails;
 mod smooth;
 
-use bevy::math::{Mat4, Vec3, Vec4};
-use skate_host::bridge::{CollisionBuilder, ControllerTransport, Controls, Pose, PreparedCollision, Session, Tow};
+use bevy::math::{Mat4, Quat, Vec3, Vec4};
+use skate_host::bridge::{BoardPoseMode, CollisionBuilder, ControllerTransport, Controls, Pose, PreparedCollision, Session, Tow};
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -27,6 +27,12 @@ use std::thread::JoinHandle;
 const WORKER_STACK: usize = 32 * 1024 * 1024;
 /// Most fixed steps one `sk_update` runs, so a long hitch can't stall the host.
 const MAX_STEPS: c_int = 16;
+const MAX_WIPEOUT_STEPS_PER_UPDATE: c_int = 2;
+const MAX_BACKLOG_SECONDS: f32 = 0.15;
+
+fn is_wipeout(state: u32) -> bool {
+    (300..400).contains(&state)
+}
 
 /// Raw Xbox 360 pad state, laid out like XInput's `XINPUT_GAMEPAD`.
 #[repr(C)]
@@ -80,6 +86,30 @@ pub struct SkWorldInfo {
     pub build_ms: f32,
 }
 const _: () = assert!(size_of::<SkWorldInfo>() == 20);
+
+/// Last completed native character publication, without changing graph ownership.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SkCharacterState {
+    pub state: u32,
+    pub filtered_state: u32,
+    pub board_held: u32,
+    pub busy_hands: [u32; 2],
+    pub channels: u32,
+    pub flags: u32,
+    pub end_calls: u32,
+    pub gesture: i32,
+    pub stage: i32,
+    pub hands: i32,
+    pub direction: i32,
+}
+impl Default for SkCharacterState {
+    fn default() -> Self {
+        Self { state: 0, filtered_state: u32::MAX, board_held: 0, busy_hands: [0; 2],
+            channels: 0, flags: 0, end_calls: 0, gesture: -1, stage: -1, hands: -1, direction: -1 }
+    }
+}
+const _: () = assert!(size_of::<SkCharacterState>() == 48);
 
 /// A world ready to install: its generation, collision and stats.
 type Built = (u32, PreparedCollision, SkWorldInfo);
@@ -172,6 +202,8 @@ const POP_SPEED: f32 = 1.0;
 /// so events between two host frames aren't lost.
 #[derive(Default)]
 struct Tracker {
+    push: SkPushState,
+    preparing: bool,
     feedback: SkFeedback,
     score: SkScore,
     fall_speed: f32, // fastest downward board speed since leaving the ground
@@ -183,6 +215,15 @@ struct Tracker {
 
 impl Tracker {
     fn tick(&mut self, session: &mut Session, mpu: f32) {
+        let (active, foot, speed, preparing) = session.push_state();
+        let foot = foot.map_or(-1, |i| i as i32);
+        if foot >= 0 && foot != self.push.contact_foot {
+            self.push.contacts[foot as usize] = self.push.contacts[foot as usize].wrapping_add(1);
+        }
+        self.push.active = u32::from(active);
+        self.push.contact_foot = foot;
+        self.push.speed = speed / mpu;
+        self.preparing = preparing;
         // Checks can fire without a bail (one may be ignored while the last
         // bail's cooldown runs): two quiet seconds forget them.
         let checks = session.take_wipeout_checks();
@@ -279,6 +320,9 @@ impl Tracker {
 
     /// After a teleport: the state is new, but nothing happened.
     fn reset_state(&mut self, session: &Session) {
+        self.push.active = 0;
+        self.preparing = false;
+        self.push.contact_foot = -1;
         self.feedback.state = session.feedback().state;
         self.fall_speed = 0.;
     }
@@ -287,6 +331,14 @@ impl Tracker {
 /// An axis (angular velocity) from Skate's Y-up space: turned, not scaled.
 fn to_host_axis(v: [f32; 3]) -> [f32; 3] {
     [v[0], -v[2], v[1]]
+}
+
+#[derive(Clone, Copy, Default)]
+struct CharacterInput {
+    selections: [u8; 4],
+    held: u8,
+    pressed: u8,
+    neutral: bool,
 }
 
 struct Worker {
@@ -299,10 +351,18 @@ struct Worker {
     meters_per_unit: f32,
     filter: Arc<AtomicU32>, // sk_set_input_filter's flags, read at each update
     tow: Arc<Mutex<Option<Tow>>>, // sk_set_tow's, read at each update and step
+    character: Arc<Mutex<CharacterInput>>,
 }
 
 impl Worker {
+    fn apply_character_input(&mut self) {
+        let mut input = self.character.lock().unwrap_or_else(|e| e.into_inner());
+        let pressed = std::mem::take(&mut input.pressed);
+        self.session.set_character_input(input.selections, input.held, pressed);
+    }
+
     fn advance(&mut self) -> Result<(), String> {
+        self.apply_character_input();
         self.session.advance()?;
         self.track.tick(&mut self.session, self.meters_per_unit);
         Ok(())
@@ -369,6 +429,7 @@ struct Arm {
     clavicle: Option<usize>, // the upper arm's parent, if it follows the skater
     helper: Option<usize>,   // an unmapped bone on the shoulder joint, which takes part of the upper arm's turn
     seat: Vec3,              // a carried board's shift in this hand's own axes (host units), see RIGHT_HAND_SEAT
+    palm: Vec3,              // centre of the palm surface for airborne deck-edge grips (host units)
     upper_dir: Vec3,    // shoulder to elbow, host bind (model space)
     fore_dir: Vec3,     // elbow to wrist
     hinge: Vec3,        // elbow axis: bending around it swings the forearm forward
@@ -388,6 +449,7 @@ struct Rig {
     bones: Vec<RigBone>,
     facing: bevy::math::Quat,              // host model forward onto the skater's
     height_ratio: f32,                     // host hips-over-toes height / the skater's
+    bind_up: Vec3,                        // measured host body up, not an assumed model-space axis
     arms: Vec<Arm>,
     chest: Option<usize>,                  // the host bone following SPINE2
     spine: Option<usize>,                  // the host bone following SPINE (a grab leans the body about it)
@@ -407,6 +469,33 @@ impl Rig {
         }
         false
     }
+}
+
+// Carry the skater's wrist with the shortest turn from the authored
+// forearm to CJ's solved one. Twisting CJ's forearm about its length leaves
+// the wrist at the IK target while sharing the palm roll across the skin.
+fn retarget_wrist(forearm: Quat, axis: Vec3, skate_axis: Vec3, skate_hand: Quat) -> (Quat, Quat) {
+    let target = Quat::from_rotation_arc(skate_axis, axis) * skate_hand;
+    let delta = (target * forearm.inverse()).normalize();
+    let xyz = Vec3::new(delta.x, delta.y, delta.z);
+    let axial = axis * xyz.dot(axis);
+    let twist = Quat::from_xyzw(axial.x, axial.y, axial.z, delta.w);
+    let twist = if twist.length_squared() > 1e-8 { twist.normalize() } else { Quat::IDENTITY };
+    let swing = (delta * twist.inverse()).normalize();
+    // The old mesh has a rigid wrist seam. Bound the bend without taking out
+    // the authored palm roll, which distinguishes many of the gestures.
+    let bend_limit = 65_f32.to_radians();
+    let bend = Quat::IDENTITY.angle_between(swing);
+    let swing = Quat::IDENTITY.slerp(swing, (bend_limit / bend.max(bend_limit)).min(1.0));
+    // sin(roll) is continuous across the signed +/-180-degree boundary.
+    let roll = 2.0 * twist.w * Vec3::new(twist.x, twist.y, twist.z).dot(axis);
+    let forearm_roll = Quat::from_axis_angle(axis, 0.55 * roll);
+    let forearm_with_roll = (forearm_roll * forearm).normalize();
+    let wrist = (swing * twist * forearm).normalize();
+    let wrist_limit = 105_f32.to_radians();
+    let angle = forearm_with_roll.angle_between(wrist);
+    let wrist = forearm_with_roll.slerp(wrist, wrist_limit / angle.max(wrist_limit));
+    (forearm_with_roll, wrist)
 }
 
 #[derive(serde::Deserialize)]
@@ -443,6 +532,48 @@ const PUSH_POWER: f32 = 1.0;
 /// variable SK_<name> (the plugin's -sktest scripts set them).
 fn tuned(name: &str, default: f32) -> f32 {
     std::env::var(format!("SK_{name}")).ok().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(default)
+}
+
+fn ground_double_cache_path(
+    s: &SkSession,
+    rig: &Rig,
+    slot: usize,
+) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+
+    let mut key =
+        std::collections::hash_map::DefaultHasher::new();
+
+    "ground-double-v1".hash(&mut key);
+    s.root.hash(&mut key);
+    s.meters_per_unit.to_bits().hash(&mut key);
+    rig.facing.to_array().map(f32::to_bits).hash(&mut key);
+    rig.tuning.elbow_follow.to_bits().hash(&mut key);
+    rig.tuning.clavicle_follow.to_bits().hash(&mut key);
+    rig.bones.len().hash(&mut key);
+
+    tuned("BOARD_VISUAL_SCALE", 1.20)
+        .to_bits().hash(&mut key);
+
+    for bone in &rig.bones {
+        bone.skate.hash(&mut key);
+        bone.skate_child.hash(&mut key);
+        bone.parent.hash(&mut key);
+        bone.child.hash(&mut key);
+
+        bone.bind.to_cols_array()
+            .map(f32::to_bits)
+            .hash(&mut key);
+    }
+
+    let folder = PathBuf::from(
+        std::env::var_os("LOCALAPPDATA")?
+    ).join("SanAnskateas")
+     .join("DoubleGrabCache-Dynamic-v3");
+
+    Some(folder.join(
+        format!("{:016x}-{}.json", key.finish(), slot)
+    ))
 }
 
 unsafe fn optional_name(p: *const c_char) -> Option<String> {
@@ -543,16 +674,23 @@ type Job = Box<dyn FnOnce(&mut Worker) + Send>;
 /// step (they never wait for a step under way: see `sk_update_async`).
 #[derive(Clone, Copy, Default)]
 struct Snapshot {
+    push: SkPushState,
+    preparing: bool,
     feedback: SkFeedback,
     score: SkScore,
     marker: SkMarker,
     world: SkWorldInfo,
+    character: Option<u32>,
+    character_state: SkCharacterState,
 }
 
 impl Worker {
     fn snapshot(&self) -> Snapshot {
         let m = self.session.marker();
+        let c = self.session.character_state();
         Snapshot {
+            push: self.track.push,
+            preparing: self.track.preparing,
             feedback: self.track.feedback,
             score: self.track.score,
             marker: SkMarker {
@@ -562,6 +700,13 @@ impl Worker {
                 progress: m.progress,
             },
             world: self.world,
+            character: self.session.character_gesture(),
+            character_state: SkCharacterState {
+                state: c.state, filtered_state: c.filtered_state, board_held: c.board_held,
+                busy_hands: c.busy_hands, channels: c.channels, flags: c.flags,
+                end_calls: c.end_calls, gesture: c.gesture, stage: c.stage,
+                hands: c.hands, direction: c.direction,
+            },
         }
     }
 
@@ -574,9 +719,12 @@ impl Worker {
     }
 
     /// `sk_update`'s work: `dt` seconds of host time in fixed steps.
-    fn update(&mut self, dt: f32) -> Result<Stepped, String> {
+    fn update(&mut self, dt: f32, asynchronous: bool) -> Result<Stepped, String> {
         self.install_built()?;
         let mut frame = self.transport.poll();
+        if self.character.lock().unwrap_or_else(|e| e.into_inner()).neutral {
+            frame.neutralize();
+        }
         if self.filter.load(Ordering::Relaxed) & INPUT_AIMING != 0 {
             frame.aim_filter();
         }
@@ -585,19 +733,29 @@ impl Worker {
             frame.skitch_filter(steer);
         }
         self.session.collect(frame, dt);
-        self.accumulated = (self.accumulated + dt).min(0.15);
+        self.accumulated = (self.accumulated + dt).min(MAX_BACKLOG_SECONDS);
         let mut steps = 0;
+        let mut previous = None;
         // The engine's camera can change the period, so re-read it.
         while steps < MAX_STEPS && self.accumulated >= self.session.period() {
+            // Yield after a small batch of ragdoll steps so the host can use a fresh pose.
+            if asynchronous && is_wipeout(self.track.feedback.state) && steps >= MAX_WIPEOUT_STEPS_PER_UPDATE {
+                break;
+            }
             let period = self.session.period();
             if !(period > 0.) {
                 return Err(format!("the skate engine reported a step period of {period}"));
+            }
+            if asynchronous && steps > 0 {
+                previous = Some(self.session.pose());
             }
             self.accumulated -= period;
             self.advance()?;
             steps += 1;
         }
-        Ok(Stepped { steps, controller, pose: (steps > 0).then(|| self.session.pose()), snapshot: self.snapshot() })
+        let fraction = asynchronous.then(|| (self.accumulated / self.session.period()).clamp(0.0, 1.0));
+        Ok(Stepped { steps, controller, pose: (steps > 0).then(|| self.session.pose()), previous, fraction,
+            snapshot: self.snapshot() })
     }
 }
 
@@ -606,6 +764,8 @@ struct Stepped {
     steps: c_int,
     controller: c_int,
     pose: Option<Pose>,
+    previous: Option<Pose>,
+    fraction: Option<f32>,
     snapshot: Snapshot,
 }
 
@@ -616,6 +776,12 @@ pub struct SkSession {
     generation: u32, // of the last world requested
     root: PathBuf,   // the converted Skate 3 data
     rig: Option<Rig>,
+    ground_air_pose: [Option<Vec<Mat4>>; 2],
+    ground_air_stance_key: u32,
+    ground_air_stance_stable: bool,
+    ground_air_last_slot: Option<usize>,
+    ground_air_blend: f32,
+    ground_air_cache_checked: [bool; 2],
     rig_debug: Vec<f32>, // per arm, from the last sk_rig_pose (see sk_rig_debug)
     board: Option<Board>, // loaded by sk_board_mesh
     board_shift: Mat4, // moves the board into the host's hand (root-relative host space), from the last sk_rig_pose
@@ -625,15 +791,38 @@ pub struct SkSession {
     names: Vec<String>,
     c_names: Vec<CString>,
     state: CString,
+    board_mode: BoardPoseMode,
+    animation: Option<String>,
+    animation_phase: f32,
+    christ_extension: f32,
+    christ_gesture_fit: [f32; 2],
+    push_arm_fit: f32,
+    handcuffs_fit: f32,
+    foot_support: [f32; 2],
+    grab_hands: [bool;2],
+    grab_weight: f32,
+    grab_hand_weight: [f32; 2],
+    push_contact: [f32; 2],
+    ground_plant: [f32; 8],
+    replay_grips: [f32; 14],
+    replay_deck_joint: Option<usize>,
+    render_time: f64,
+    contact_time: f64,
+    contact_body_shift: Vec3,
     objects: Option<Arc<objects::Library>>, // sk_objects_load
     placed: Arc<objects::Placed>,           // sk_objects_set
     last_host: Option<Arc<Vec<[[f32; 3]; 3]>>>, // the newest world's host triangles, rebuilt with new objects
     inflight: Option<mpsc::Receiver<Result<Stepped, String>>>, // sk_update_async's step under way
+    pending_dt: f32, // host time accumulated while a wipeout update is still running
     unreported: c_int, // steps another call took the results of, not yet counted by an update
-    fresh: Option<Pose>, // a settled step's pose, stored (shown) when the host next asks for the pose
+    latest: Option<Pose>,
+    previous: Option<Pose>,
+    fraction: Option<f32>,
+    unpublished: bool,
     snapshot: Snapshot,
     filter: Arc<AtomicU32>, // sk_set_input_filter, shared with the engine thread
     tow: Arc<Mutex<Option<Tow>>>, // sk_set_tow, shared with the engine thread
+    character: Arc<Mutex<CharacterInput>>,
 }
 
 thread_local! {
@@ -805,21 +994,88 @@ impl SkSession {
         // Stored here, a call settling a step mid-frame (a world queued after
         // the host's update) had CJ and the board drawn a step ahead of the
         // camera that frame (the user's "jittering", 2026-10-11).
+        self.fraction = stepped.fraction;
         if let Some(pose) = stepped.pose {
-            self.fresh = Some(pose);
+            let previous = self.latest.replace(pose);
+            self.previous = stepped.previous.or(previous);
+            self.unpublished = true;
         }
         Ok(stepped.steps)
     }
 
-    /// Converts a pose to host space and keeps it for the getters.
-    fn store(&mut self, p: Pose) -> Result<(), String> {
+    /// Publishes one shared sample for the camera, board skin and rig/contact solvers.
+    fn store(&mut self, p: &Pose, previous: Option<&Pose>, fraction: f32) -> Result<(), String> {
         if !p.root.is_finite() || p.bones.iter().any(|b| !b.is_finite()) {
             return Err("the skate engine produced a non-finite pose".into());
         }
+        let previous = previous.filter(|old| old.tick.checked_add(1) == Some(p.tick)
+            && old.names == p.names && old.bones.len() == p.bones.len()
+            && old.root.w_axis.distance_squared(p.root.w_axis) < 4.0);
+        let t = if previous.is_some() { fraction } else { 1.0 };
+        let old = previous.unwrap_or(p);
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let flag = |x: bool| if x { 1.0 } else { 0.0 };
+        let previous_render_time = self.render_time;
+
+        self.render_time = old.tick as f64
+            + (p.tick - old.tick) as f64 * f64::from(t);
+
+        let gesture_dt =
+            (self.render_time - previous_render_time)
+                .clamp(0.0, 6.0) as f32;
+
+        let channels = self.snapshot.character_state.channels;
+
+        // Channel bits: both arms, right arm, left arm.
+        for side in 0..2 {
+            let mask = if side == 0 { 5 } else { 3 };
+
+            let target = if channels & mask != 0 {
+                1.0_f32
+            } else {
+                0.0_f32
+            };
+
+            let step = gesture_dt / 6.0;
+
+            self.christ_gesture_fit[side] +=
+                (target - self.christ_gesture_fit[side])
+                    .clamp(-step, step);
+        }
         let mpu = self.meters_per_unit;
+        // Use the actual held Christ clip, never triggers, stance, or the shared
+        // ChristAir attribute (which also labels No Foot Air). Fade with engine
+        // time rather than render calls, including the native exit transition.
+        let held_christ = p.board_mode == BoardPoseMode::AirGrab
+            && p.animation.as_deref().is_some_and(|name| name.contains("GR_DSMNT_CHRIST_") && name.ends_with("_0_CYC"));
+        let ticks = self.pose.as_ref().map_or(0, |old| p.tick.saturating_sub(old.tick));
+        let riding = p.board_mode == BoardPoseMode::Riding;
+        let push = riding && p.push_active;
+        let cuffs = riding
+            && !push
+            && self.snapshot.character == Some(17)
+            && self.snapshot.character_state.hands == 0;
+        let fit_step = (gesture_dt / 9.0).min(1.0);
+        let push_step = (ticks as f32 / if push { 4.0 } else { 8.0 }).min(1.0);
+        self.push_arm_fit += ((if push { 1.0 } else { 0.0 }) - self.push_arm_fit).clamp(-push_step, push_step);
+        self.handcuffs_fit += ((if cuffs { 1.0 } else { 0.0 }) - self.handcuffs_fit).clamp(-fit_step, fit_step);
+        if !riding || self.snapshot.character.is_some() { self.push_arm_fit = 0.0; }
+        if !riding
+            || push
+            || self.snapshot.character.is_some_and(|g| g != 17)
+            || (self.snapshot.character == Some(17)
+                && self.snapshot.character_state.hands != 0)
+        {
+            self.handcuffs_fit = 0.0;
+        }
+        let target = if held_christ { 1.0 } else { 0.0 };
+        let step = (ticks as f32 / 9.0).min(1.0);
+        self.christ_extension += (target - self.christ_extension).clamp(-step, step);
+        if p.board_mode != BoardPoseMode::AirGrab { self.christ_extension = 0.0; }
         let b = basis();
-        let mut root = b * p.root * b.inverse();
-        root.w_axis = from_skate(p.root.w_axis.truncate(), mpu).extend(1.);
+        let source_root = render_transform(old.root, p.root, t);
+        let mut root = b * source_root * b.inverse();
+        root.w_axis = from_skate(source_root.w_axis.truncate(), mpu).extend(1.);
         let mut pose = SkPose {
             tick: p.tick,
             root: root.to_cols_array(),
@@ -827,22 +1083,63 @@ impl SkSession {
             bone_count: p.bones.len() as u32,
             ..SkPose::default()
         };
-        if let Some((position, axes, fov)) = p.camera {
+        if let Some((mut position, axes, mut fov)) = p.camera {
+            let (mut forward, mut up) = (axes.z_axis, axes.y_axis);
+            if let Some((prior_position, prior_axes, prior_fov)) = old.camera {
+                position = prior_position.lerp(position, t);
+                forward = prior_axes.z_axis.lerp(forward, t).normalize_or(forward);
+                up = prior_axes.y_axis.lerp(up, t);
+                up = (up - forward * up.dot(forward)).normalize_or(axes.y_axis);
+                fov = mix(prior_fov, fov);
+            }
             pose.has_camera = 1;
             pose.camera_position = from_skate(position, mpu).to_array();
-            pose.camera_forward = b.transform_vector3(axes.z_axis).normalize().to_array();
-            pose.camera_up = b.transform_vector3(axes.y_axis).normalize().to_array();
+            pose.camera_forward = b.transform_vector3(forward).normalize().to_array();
+            pose.camera_up = b.transform_vector3(up).normalize().to_array();
             pose.camera_fov = fov;
         }
         self.pose = Some(pose);
-        self.bones = p.bones.iter().map(Mat4::to_cols_array).collect();
+        self.bones.clear();
+        self.bones.extend(old.bones.iter().zip(&p.bones).map(|(&a, &b)| render_transform(a, b, t).to_cols_array()));
         if p.names != self.names {
             self.c_names = p.names.iter().map(|n| cstring(n)).collect();
-            self.names = p.names;
+            self.names.clone_from(&p.names);
         }
         self.state = cstring(&p.state);
+        self.board_mode = p.board_mode;
+
+        self.ground_air_stance_key =
+            p.leading_foot_key;
+
+        self.ground_air_stance_stable =
+            old.leading_foot_key == p.leading_foot_key;
+        self.animation.clone_from(&p.animation);
+        self.animation_phase = if old.animation == p.animation { mix(old.animation_phase, p.animation_phase) } else { p.animation_phase };
+        self.foot_support = std::array::from_fn(|i| mix(old.foot_support[i], p.foot_support[i]));
+        self.grab_hands = p.grab_hands;
+        self.grab_weight = mix(flag(old.board_mode.is_grab()), flag(p.board_mode.is_grab()));
+        self.grab_hand_weight = std::array::from_fn(|i| mix(flag(old.grab_hands[i]), flag(p.grab_hands[i])));
+        self.push_contact = std::array::from_fn(|i| mix(flag(old.push_contact == Some(i)), flag(p.push_contact == Some(i))));
+        self.ground_plant = [0.0; 8];
+        if let Some((side, point, normal, _)) = p.ground_plant.or(old.ground_plant) {
+            let contact = |pose: &Pose| pose.ground_plant.filter(|(foot, _, _, _)| *foot == side).map_or(0.0, |p| p.3);
+            self.ground_plant[side] = mix(contact(old), contact(p));
+            self.ground_plant[2..5].copy_from_slice(&from_skate(point, mpu).to_array());
+            self.ground_plant[5..8].copy_from_slice(&b.transform_vector3(normal).to_array());
+        }
         Ok(())
     }
+}
+
+fn render_transform(a: Mat4, b: Mat4, t: f32) -> Mat4 {
+    if t <= 0.0 { return a; }
+    if t >= 1.0 { return b; }
+    if a.determinant().abs() < 1e-6 || b.determinant().abs() < 1e-6 {
+        return if t < 0.5 { a } else { b };
+    }
+    let (sa, qa, pa) = a.to_scale_rotation_translation();
+    let (sb, qb, pb) = b.to_scale_rotation_translation();
+    Mat4::from_scale_rotation_translation(sa.lerp(sb, t), qa.normalize().slerp(qb.normalize(), t), pa.lerp(pb, t))
 }
 
 impl Drop for SkSession {
@@ -921,6 +1218,8 @@ unsafe fn create(
         let filter = Arc::new(AtomicU32::new(0));
         let worker_filter = filter.clone();
         let tow = Arc::new(Mutex::new(None));
+        let character = Arc::new(Mutex::new(CharacterInput::default()));
+        let worker_character = character.clone();
         let worker_tow = tow.clone();
         let thread = std::thread::Builder::new()
             .name("skate-engine".into())
@@ -945,6 +1244,7 @@ unsafe fn create(
                             meters_per_unit,
                             filter: worker_filter,
                             tow: worker_tow,
+                            character: worker_character,
                         };
                         run(worker, inbox);
                     }
@@ -965,6 +1265,12 @@ unsafe fn create(
                 generation: 0,
                 root: rig_root,
                 rig: None,
+                ground_air_pose: [None, None],
+                ground_air_stance_key: 0,
+                ground_air_stance_stable: false,
+                ground_air_last_slot: None,
+                ground_air_blend: 0.0,
+                ground_air_cache_checked: [false; 2],
                 rig_debug: Vec::new(),
                 board: None,
                 board_shift: Mat4::IDENTITY,
@@ -974,15 +1280,38 @@ unsafe fn create(
                 names: Vec::new(),
                 c_names: Vec::new(),
                 state: CString::default(),
+                board_mode: BoardPoseMode::Free,
+                animation: None,
+                animation_phase: 0.0,
+                christ_extension: 0.0,
+                christ_gesture_fit: [0.0; 2],
+                push_arm_fit: 0.0,
+                handcuffs_fit: 0.0,
+                foot_support: [0.0; 2],
+                grab_hands: [false;2],
+                grab_weight: 0.0,
+                grab_hand_weight: [0.0; 2],
+                push_contact: [0.0; 2],
+                ground_plant: [0.0; 8],
+                replay_grips: [0.0; 14],
+                replay_deck_joint: None,
+                render_time: 0.0,
+                contact_time: 0.0,
+                contact_body_shift: Vec3::ZERO,
                 objects: None,
                 placed: Arc::default(),
                 last_host: None,
                 inflight: None,
+                pending_dt: 0.,
                 unreported: 0,
-                fresh: None,
+                latest: None,
+                previous: None,
+                fraction: None,
+                unpublished: false,
                 snapshot: Snapshot::default(),
                 filter,
                 tow,
+                character,
             }),
             Err(e) => {
                 let _ = thread.join();
@@ -1281,28 +1610,41 @@ pub unsafe extern "C" fn sk_rig_setup(session: *mut SkSession, bones: *const SkR
             let helper = (0..rig_bones.len())
                 .find(|&i| i != upper && rig_bones[i].skate.is_none() && at(i).distance(at(upper)) < 0.01);
             let seat = Vec3::ZERO; // set below, once both hands are known
-            arms.push(Arm { side, upper, fore, hand, clavicle, helper, seat, upper_dir, fore_dir, hinge, upper_len, fore_len, reach_ratio });
+            arms.push(Arm { side, upper, fore, hand, clavicle, helper, seat, palm: Vec3::ZERO, upper_dir, fore_dir, hinge, upper_len, fore_len, reach_ratio });
         }
         // A carried board sits where the skater holds it, shifted to seat its
         // edge between the host's thumb and fingers: RIGHT_HAND_SEAT, found by
         // photographing CJ's right hand (tests/grip-tune.txt), in that hand's
         // own axes. The left hand gets its mirror image through the bind pose
-        // (the host's left is +Y), as its bone axes are mirrored too.
+        // in the measured body frame, as model-space axes may differ.
         const RIGHT_HAND_SEAT: Vec3 = Vec3::new(0.0, 0.040, 0.0); // metres; +Y is toward the palm
+        // CJ's bind mesh puts the inner palm about 4.5 cm along the hand
+        // from the wrist and 2 cm out from the hand axis.
+        const RIGHT_PALM: Vec3 = Vec3::new(0.045, 0.020, 0.0);
         let rotation = |i: usize| bevy::math::Mat3::from_mat4(rig_bones[i].bind);
         let right = arms.iter().find(|a| a.side == "RIGHT").map(|a| a.hand);
-        let mirror = bevy::math::Mat3::from_diagonal(Vec3::new(1.0, -1.0, 1.0));
+        let across = host.x_axis;
+        let mirror = bevy::math::Mat3::from_cols(Vec3::X - 2.0 * across * across.x,
+            Vec3::Y - 2.0 * across * across.y, Vec3::Z - 2.0 * across * across.z);
         for arm in &mut arms {
-            arm.seat = match (arm.side, right) {
-                ("RIGHT", _) => RIGHT_HAND_SEAT,
-                (_, Some(r)) => rotation(arm.hand).transpose() * (mirror * (rotation(r) * RIGHT_HAND_SEAT)),
-                _ => Vec3::ZERO,
+            let hand_local = |offset| match (arm.side, right) {
+                ("RIGHT", _) => offset,
+                (_, Some(r)) => rotation(arm.hand).transpose() * (mirror * (rotation(r) * offset)),
+                _ => offset,
             } / mpu;
+            arm.seat = hand_local(RIGHT_HAND_SEAT);
+            arm.palm = hand_local(RIGHT_PALM);
         }
         let chest = rig_bones.iter().rposition(|b| b.skate.as_deref() == Some("SPINE2"));
         let spine = rig_bones.iter().rposition(|b| b.skate.as_deref() == Some("SPINE"));
         let tuning = ArmTuning { elbow_follow: 0.5, clavicle_follow: 0.5 };
-        s.rig = Some(Rig { bones: rig_bones, facing, height_ratio, arms, chest, spine, tuning, reference });
+        s.rig = Some(Rig { bones: rig_bones, facing, height_ratio, bind_up: host.z_axis, arms, chest, spine, tuning, reference });
+        s.ground_air_pose = [None, None];
+        s.ground_air_cache_checked = [false; 2];
+        s.ground_air_last_slot = None;
+        s.ground_air_blend = 0.0;
+        s.contact_body_shift=Vec3::ZERO;
+        s.contact_time = s.render_time;
         Ok(given.len() as c_int)
     })();
     report(done, -1)
@@ -1402,11 +1744,26 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
                         turn(rig.bones[p].bind.w_axis.truncate(), from, bind_of(parent_name)?.w_axis.truncate(), to)
                     })
                     .unwrap_or(rig.facing);
+                // Skate articulates several joints between the chest and head.
+                // On CJ, drive his neck with their combined rotation so the jaw,
+                // temples and scalp move together around the neck.
+                if name == "NECK" {
+                    let neck = Quat::from_mat4(&(posed * bind.inverse())).normalize();
+                    let rotation = bind_of("HEAD").zip(posed_of("HEAD")).map_or(neck, |(head_bind, head)| {
+                        let head = Quat::from_mat4(&(head * head_bind.inverse())).normalize();
+                        neck.slerp(head, 0.62)
+                    }) * rig.facing;
+                    return Some(Mat4::from_quat(rotation));
+                }
                 let fit = Mat4::from_rotation_translation(rotation, to - rotation * from);
                 Some(posed * bind.inverse() * fit)
             });
             fits.push(fitted);
         }
+        // Opt-in investigation snapshots; normal rendering keeps no copies.
+        let trace_path = std::env::var_os("SK_RIG_TRACE_FILE");
+        let fitted_trace = trace_path.as_ref().map(|_| fits.clone());
+        let diagnostic_stage = tuned("RIG_STAGE", 0.0) as i32;
         // Shins bend fully but twist around their own axis at most
         // MAX_LIMB_TWIST against the thigh: the host has no twist bones. The
         // rest shows at the ankle, because feet keep the skater's rotation.
@@ -1435,17 +1792,20 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
                 continue;
             }
             let twist = twist.normalize();
-            let swing = relative * twist.inverse();
+            // `axis` is the POSED shin axis (world space), so the axial
+            // twist acts on the left. Right-multiplying a twist expressed in
+            // this frame also swings the shin, displacing the ankle and toe.
+            let swing = twist.inverse() * relative;
             let (twist_axis, angle) = twist.to_axis_angle();
             let angle = if angle > std::f32::consts::PI { angle - 2.0 * std::f32::consts::PI } else { angle };
             let limited = bevy::math::Quat::from_axis_angle(twist_axis, angle.clamp(-MAX_LIMB_TWIST, MAX_LIMB_TWIST));
-            fits[i] = Some(Mat4::from_quat(swing * limited * parent_rotation));
+            fits[i] = Some(Mat4::from_quat(limited * swing * parent_rotation));
         }
         // Arms: two-bone IK onto the skater's wrist. The hand goes where the
         // skater's is (relative to the shoulder, scaled to the host's reach)
         // and the elbow points like the skater's, bending around the host's
-        // own hinge; the hand follows the forearm. The host has no twist
-        // bones and its shoulders are a clavicle each, so two things a real
+        // own hinge. The wrist follows the source palm orientation. CJ has no
+        // twist bones and his shoulders are a clavicle each, so two things a real
         // shoulder does are added: the clavicle lifts with an arm raised
         // above its bind height, and the upper arm rolls at most
         // MAX_ARM_TWIST * elbow_follow against the clavicle; past that the
@@ -1455,10 +1815,9 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
         let shoulder_lift = tuned("SHOULDER_LIFT", 0.3); // share of an arm's lift the clavicle takes...
         let lift_from = tuned("LIFT_FROM", 0.5); // ...once the arm is this far (radians) above its bind height
         let helper_share = tuned("HELPER", 0.5); // of the upper arm's turn, for a helper bone on the shoulder
-        type Quat = bevy::math::Quat;
         let quat = |m: &Mat4| Quat::from_mat4(m).normalize();
         let chest = rig.chest.and_then(|c| fits[c]).map(|m| quat(&m));
-        // The skater's own hand turns, for a board in a hand (below).
+        // Cache the authored wrists before the IK and board contact passes.
         let skater_hands: Vec<Option<Quat>> = rig.arms.iter().map(|a| fits[a.hand].map(|m| quat(&m))).collect();
         // Shoulders ride partly on the chest rather than copying the skater's
         // whole clavicle motion.
@@ -1475,12 +1834,60 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
         // (cm) a grabbing hand stays short of the board.
         const DEBUG: usize = 9;
         let mut debug = vec![0.0f32; rig.arms.len() * DEBUG];
+        for d in debug.chunks_exact_mut(DEBUG) {d[7]=if s.board_mode==BoardPoseMode::Riding || s.board_mode.is_grab() {1.0}else{0.0};}
         // One arm onto `reach` (from its shoulder, host axes). `first`: the
         // first solve, which may still lift the clavicle.
-        let solve_arm = |arm: &Arm, reach: Vec3, first: bool, fits: &mut [Option<Mat4>], debug: &mut [f32]| -> Option<()> {
+        let gesturing = s.snapshot.character.is_some();
+        let torso_axes = (|| {
+            let pos = |n| posed_of(n).map(|m| m.w_axis.truncate());
+            let up = (pos("SPINE2")? - pos("HIPS")?).try_normalize()?;
+            let across = pos("RIGHTARM")? - pos("LEFTARM")?;
+            let right = (across - up * across.dot(up)).try_normalize()?;
+            Some((right, up.cross(right).try_normalize()?))
+        })();
+        let compact = tuned("ARM_COMPACT", 1.0).clamp(0.0, 1.0);
+        let solve_arm = |arm: &Arm, reach: Vec3, first: bool, authored_hand: Option<Quat>,
+                         fits: &mut [Option<Mat4>], debug: &mut [f32]| -> Option<()> {
             let clavicle = arm.clavicle.and_then(|c| fits[c]).map(|m| quat(&m));
             let joint = |part: &str| posed_of(&format!("{}{part}", arm.side)).map(|m| m.w_axis.truncate());
             let (shoulder, elbow) = (joint("ARM")?, joint("FOREARM")?);
+            let (mut reach, mut elbow_reach) = (reach, elbow - shoulder);
+            // Bounded CJ silhouette fitting in the animated torso frame.
+            // Keep the native timing, wrist articulation and limb lengths;
+            // reduce outward push elbows and excessive rear Handcuffs reach.
+            // Contact re-solves remain authoritative and bypass this fitting.
+            if first && let Some((right, front)) = torso_axes {
+                let push = s.push_arm_fit * compact;
+                let cuffs = s.handcuffs_fit * compact;
+                let side = if arm.side == "RIGHT" { 1.0 } else { -1.0 };
+                let lateral = elbow_reach.dot(right);
+                let outward = if lateral * side > 0.0 { lateral } else { 0.0 };
+                let rear = elbow_reach.dot(front).min(0.0);
+                let compact_elbow = elbow_reach - right * (outward * 0.65 * push) - front * (rear * 0.20 * push);
+                if let (Some(from), Some(to)) = (elbow_reach.try_normalize(), compact_elbow.try_normalize()) {
+                    // Move the whole push arm around its shoulder so the
+                    // authored elbow bend survives the narrower arm swing.
+                    let turn = Quat::from_rotation_arc(from,to);
+                    reach = turn * reach;
+                    elbow_reach = turn * elbow_reach;
+                }
+                let fit = |v: Vec3, elbow: bool| {
+                    let lateral = v.dot(right);
+                    let rear = v.dot(front).min(0.0);
+                    let outward = if lateral * side > 0.0 { lateral } else { 0.0 };
+                    let lateral_share = if elbow { 0.25 * cuffs } else { 0.0 };
+                    let rear_limit = (rear + 0.035 / mpu).min(0.0);
+                    let rear_share = if elbow {
+                        0.25 * cuffs
+                    } else {
+                        0.0
+                    };
+                    let push_rear = if elbow { push * 0.50 } else { push * 0.93 };
+                    v - right * (outward * lateral_share.min(0.65)) - front * (rear * rear_share.min(0.45) + rear_limit * push_rear)
+                };
+                reach = fit(reach, false);
+                elbow_reach = fit(elbow_reach, true);
+            }
             let toward = reach.try_normalize()?;
             let off_line = |v: Vec3| (v - toward * v.dot(toward)).try_normalize();
             let (a, b) = (arm.upper_len, arm.fore_len);
@@ -1499,12 +1906,12 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
             };
             let solve = |bind_dir: Vec3, dir: Vec3, hinge: Vec3| Some(frame(dir, hinge)? * frame(bind_dir, arm.hinge)?.transpose());
             let reference = clavicle.or(chest).unwrap_or(rig.facing);
-            let pole = off_line(elbow - shoulder).or_else(|| off_line(reference * arm.upper_dir.cross(arm.hinge)))?;
+            let pole = off_line(elbow_reach).or_else(|| off_line(reference * arm.upper_dir.cross(arm.hinge)))?;
             let (first_up, _, _) = place(pole)?;
             // The clavicle lifts toward an arm raised above its bind height.
             let reference = match (arm.clavicle, clavicle, chest) {
                 (Some(c), Some(own), Some(chest)) if first => {
-                    let down = chest * Vec3::NEG_Z;
+                    let down = chest * -rig.bind_up;
                     let bind_up = own * arm.upper_dir;
                     let lift = first_up.angle_between(down) - bind_up.angle_between(down) - lift_from;
                     debug[3] = (shoulder_lift * lift.max(0.0)).to_degrees();
@@ -1530,11 +1937,15 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
                 let roll = if roll.w < 0.0 { -roll } else { roll };
                 Some(2.0 * Vec3::new(roll.x, roll.y, roll.z).dot(up).atan2(roll.w))
             };
-            let limit = MAX_ARM_TWIST * rig.tuning.elbow_follow;
+            // Keep more of the source elbow plane during intentional poses.
+            // Board contact and ordinary riding still use the base limits.
+            let follow = if gesturing { (rig.tuning.elbow_follow * 1.5).min(1.0) } else { rig.tuning.elbow_follow };
+            let limit = MAX_ARM_TWIST * follow;
             let turned = |angle: f32| Quat::from_axis_angle(toward, angle) * pole;
             let mut angle = 0.0;
             debug[1] = twist(pole).unwrap_or(f32::NAN).to_degrees();
             for _ in 0..4 {
+                if diagnostic_stage == 2 { break; } // compare IK before roll restriction
                 let Some(now) = twist(turned(angle)) else { break };
                 let wanted = now.clamp(-limit, limit);
                 if (now - wanted).abs() < 1e-3 {
@@ -1551,10 +1962,34 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
             let (up, fore, hinge) = place(turned(angle))?;
             let (upper, forearm) = (solve(arm.upper_dir, up, hinge)?, solve(arm.fore_dir, fore, hinge)?);
             fits[arm.upper] = Some(Mat4::from_mat3(upper));
-            fits[arm.fore] = Some(Mat4::from_mat3(forearm));
-            fits[arm.hand] = Some(Mat4::from_mat3(forearm));
+            let forearm = Quat::from_mat3(&forearm).normalize();
+            let (forearm, mut hand) = match (authored_hand, joint("HAND").and_then(|wrist| (wrist - elbow).try_normalize())) {
+                (Some(hand), Some(skate_axis)) => retarget_wrist(forearm, fore, skate_axis, hand),
+                _ => (forearm, forearm),
+            };
+            if first && s.push_arm_fit > 0.0 && let Some((right, _)) = torso_axes {
+                let inward = if arm.side == "RIGHT" { -right } else { right };
+                let fingers = (fore + inward * 0.12).normalize_or(fore);
+                if let Some(palm) = (inward - fingers * inward.dot(fingers)).try_normalize() {
+                    let neutral = Quat::from_mat3(&bevy::math::Mat3::from_cols(fingers, palm, fingers.cross(palm)));
+                    let neutral = neutral * quat(&rig.bones[arm.hand].bind).inverse();
+                    let w = s.push_arm_fit;
+                    hand = hand.slerp(neutral, w * w * (3.0 - 2.0 * w));
+                }
+            }
+            fits[arm.fore] = Some(Mat4::from_quat(forearm));
+            fits[arm.hand] = Some(Mat4::from_quat(hand));
             if let Some(h) = arm.helper {
-                let turn = reference.slerp(Quat::from_mat3(&upper).normalize(), helper_share);
+                let upper = Quat::from_mat3(&upper).normalize();
+                // Deltoid vertices must follow the humerus's swing. Sharing
+                // the entire rotation with the clavicle also halves that swing,
+                // leaving the shoulder surface behind during backward extension.
+                // After swinging both frames onto `up`, their remaining difference
+                // is axial twist; share only that component with the upper arm.
+                let swing = Quat::from_rotation_arc((reference * arm.upper_dir).normalize(), up);
+                let swing_reference = swing * reference;
+                let base = reference.slerp(swing_reference, tuned("HELPER_SWING", 1.0).clamp(0.0, 1.0));
+                let turn = base.slerp(upper, helper_share);
                 fits[h] = Some(Mat4::from_quat(turn));
             }
             debug[0] = 1.0;
@@ -1562,10 +1997,12 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
             Some(())
         };
         let wrist_of = |arm: &Arm| posed_of(&format!("{}HAND", arm.side)).map(|m| m.w_axis.truncate());
-        for (arm, debug) in rig.arms.iter().zip(debug.chunks_exact_mut(DEBUG)) {
+        for (k, (arm, debug)) in rig.arms.iter().zip(debug.chunks_exact_mut(DEBUG)).enumerate() {
             let shoulder = posed_of(&format!("{}ARM", arm.side)).map(|m| m.w_axis.truncate());
             if let (Some(shoulder), Some(wrist)) = (shoulder, wrist_of(arm)) {
-                solve_arm(arm, (wrist - shoulder) * arm.reach_ratio, true, &mut fits, debug);
+                if diagnostic_stage != 1 {
+                    solve_arm(arm, (wrist - shoulder) * arm.reach_ratio, true, skater_hands[k], &mut fits, debug);
+                }
             }
         }
         let place_all = |fits: &[Option<Mat4>]| -> Vec<Mat4> {
@@ -1596,14 +2033,111 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
             world
         };
         let mut world = place_all(&fits);
-        // A board in a hand. Each skater wrist within GRIP_NEAR of the board
-        // grips it (fading out by GRIP_FAR, so taking and letting go don't
-        // jump); the board is under the feet when a foot is within FEET_NEAR
-        // (fading by FEET_FAR). Under the feet (a grab), the board stays and
-        // the host's hand goes onto it where the skater's is, turned like the
-        // skater's hand. Otherwise (carrying it), the board stays fixed in the
-        // host's hand as the skater holds it, turning with the host's hand,
-        // shifted by that hand's seat (see RIGHT_HAND_SEAT).
+        // Coordinated two-hand Handcuffs fitting.
+        if s.handcuffs_fit > 0.0
+            && s.board_mode == BoardPoseMode::Riding
+            && diagnostic_stage != 1
+            && let (
+                Some(left),
+                Some(right_arm),
+                Some(hips_index),
+                Some((right, front))
+            ) = (
+                rig.arms.iter().position(|a| a.side == "LEFT"),
+                rig.arms.iter().position(|a| a.side == "RIGHT"),
+                rig.bones.iter().position(
+                    |b| b.skate.as_deref() == Some("HIPS")
+                ),
+                torso_axes
+            )
+        {
+            let a = &rig.arms[left];
+            let b = &rig.arms[right_arm];
+
+            let hips =
+                world[hips_index].w_axis.truncate();
+
+            let left_palm =
+                world[a.hand].transform_point3(a.palm);
+
+            let right_palm =
+                world[b.hand].transform_point3(b.palm);
+
+            let center =
+                (left_palm + right_palm) * 0.5;
+
+            // Wait until the authored hands move behind
+            // the torso; preserve the native entrance.
+            let rear_distance = (
+                (hips - left_palm).dot(front)
+                    .min((hips - right_palm).dot(front))
+            ) * mpu;
+
+            let gate =
+                ((rear_distance - 0.03) / 0.09)
+                    .clamp(0.0, 1.0);
+
+            let gate = gate * gate * (3.0 - 2.0 * gate);
+
+            let fit = s.handcuffs_fit * compact;
+
+            let weight =
+                fit * fit * (3.0 - 2.0 * fit) * gate;
+
+            let rear = (
+                (hips - center).dot(front) * mpu
+            ).clamp(0.16, 0.26) / mpu;
+
+            let target_center =
+                center
+                - right * (center - hips).dot(right)
+                + front * (
+                    (hips - center).dot(front) - rear
+                );
+
+            let spacing = tuned(
+                "HANDCUFFS_SPACING_CM", 9.0
+            ).clamp(5.0, 16.0) * 0.01 / mpu;
+
+            for (k, direction) in [
+                (left, -1.0_f32),
+                (right_arm, 1.0_f32)
+            ] {
+                let arm = &rig.arms[k];
+
+                let wrist =
+                    world[arm.hand].w_axis.truncate();
+
+                let shoulder =
+                    world[arm.upper].w_axis.truncate();
+
+                let palm_offset =
+                    world[arm.hand].transform_vector3(arm.palm);
+
+                let target =
+                    target_center
+                    + right * (direction * spacing * 0.5)
+                    - palm_offset;
+
+                let target = wrist.lerp(target, weight);
+
+                if weight > 0.0001 {
+                    solve_arm(
+                        arm,
+                        target - shoulder,
+                        false,
+                        skater_hands[k],
+                        &mut fits,
+                        &mut debug[k * DEBUG..(k + 1) * DEBUG]
+                    );
+                }
+            }
+
+            world = place_all(&fits);
+        }
+
+        let initial_trace = trace_path.as_ref().map(|_| world.clone());
+        // Use native hand events and the animated deck to fit CJ's grip.
         const GRIP_NEAR: f32 = 0.10;
         const GRIP_FAR: f32 = 0.20;
         const FEET_NEAR: f32 = 0.15;
@@ -1613,45 +2147,257 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
             1.0 - t * t * (3.0 - 2.0 * t)
         };
         let mut board_shift = Mat4::IDENTITY;
-        if let Some(board) = s.board.as_ref()
-            && let Ok(points) = board_points(board, &s.names, &s.bones, mpu)
+        let elapsed = (s.render_time - s.contact_time).max(0.0) as f32;
+        let previous = if s.render_time < s.contact_time { Vec3::ZERO } else { s.contact_body_shift };
+        // Budget contact-induced knee flexion separately from the authored
+        // crouch. Already deeper clips retain their original flexion; reaching
+        // must not fold them further while ankle IK keeps both feet fixed.
+        const CONTACT_KNEE_BEND: f32 = 150.0_f32.to_radians();
+        let ground_extra_knee = tuned(
+            "GROUND_GRAB_EXTRA_KNEE_DEG", 180.0
+        ).clamp(0.0, 180.0).to_radians();
+
+        let lateral_cm = tuned(
+            "GROUND_DOUBLE_LATERAL_CM", 5.0
+        ).clamp(0.0, 100.0);
+
+        let double_held =
+            s.board_mode == BoardPoseMode::GroundGrab
+            && s.animation.as_deref() == Some("BLEND_DBLGRAB");
+
+        let ground_double_side = if double_held && lateral_cm < 100.0 {
+            s.names.iter()
+                .position(|n| n == "SKATEBOARD_ROOT")
+                .and_then(|i| s.bones.get(i))
+                .and_then(|m| {
+                    basis().transform_vector3(
+                        Mat4::from_cols_array(m).x_axis.truncate()
+                    ).try_normalize()
+                })
+        } else {
+            None
+        };
+
+        let max_lateral = lateral_cm * 0.01 / mpu;
+
+        let cap_double_side = |target: Vec3| {
+            if let Some(side) = ground_double_side {
+                let lateral = target.dot(side);
+                target + side * (
+                    lateral.clamp(-max_lateral, max_lateral)
+                    - lateral
+                )
+            } else {
+                target
+            }
+        };
+
+        let supported_body = |mut target: Vec3| {
+            target = cap_double_side(target);
+            let mut constraints = Vec::new();
+            for (side, weight) in ["LEFT", "RIGHT"].into_iter().zip(s.foot_support) {
+                if weight <= 0.01 { continue; }
+                let find = |suffix: &str| rig.bones.iter().rposition(|b| b.skate.as_deref() == Some(format!("{side}{suffix}").as_str()));
+                let (Some(hip), Some(knee), Some(ankle)) = (find("UPLEG"), find("LEG"), find("FOOT")) else { continue; };
+                let delta = world[ankle].w_axis.truncate() - world[hip].w_axis.truncate();
+                let thigh = world[knee].w_axis.truncate() - world[hip].w_axis.truncate();
+                let calf = world[ankle].w_axis.truncate() - world[knee].w_axis.truncate();
+                let authored_bend = thigh.angle_between(calf);
+                let knee_budget = if s.board_mode == BoardPoseMode::GroundGrab
+                    && authored_bend.is_finite() {
+                    CONTACT_KNEE_BEND.min(
+                        authored_bend + ground_extra_knee
+                    )
+                } else {
+                    CONTACT_KNEE_BEND
+                };
+                let minimum = (thigh.length_squared() + calf.length_squared()
+                    + 2.0 * thigh.length() * calf.length() * knee_budget.cos()).sqrt().min(delta.length());
+                constraints.push((delta, minimum, weight));
+            }
+            // Project out of each leg's folded region, retaining sideways
+            // reach instead of discarding the entire correction.
+            for _ in 0..8 {
+                for &(delta, minimum, weight) in &constraints {
+                    let leg = delta - target * weight;
+                    if leg.length() < minimum {
+                        target = (delta - leg.normalize_or(delta.normalize_or(Vec3::Z)) * minimum) / weight;
+                        target = cap_double_side(target);
+                    }
+                }
+            }
+            if constraints.iter().any(|&(delta, minimum, weight)| (delta-target*weight).length() < minimum-1e-6/mpu) { Vec3::ZERO } else { target }
+        };
+        let filter_body=|target:Vec3| {
+            let target = supported_body(target);
+            supported_body(previous+(target-previous).clamp_length_max(0.04*elapsed/mpu))
+        };
+        let grabbing = s.grab_weight > 0.0;
+        let carrying = s.board_mode == BoardPoseMode::Carrying;
+        let mut body_shift = if grabbing || s.board_mode == BoardPoseMode::Free { Vec3::ZERO } else { filter_body(Vec3::ZERO) };
+        let mut grip_targets = vec![None;rig.arms.len()];
+        let mut grip_weights = vec![0.0;rig.arms.len()];
+        let mut grip_orientations = skater_hands.clone();
+        let mut replay_grips = [0.0; 14];
+        let mut replay_deck_joint = None;
+        let mut free_board = 0.0;
+        if (grabbing || carrying)
+            && let Some(board) = s.board.as_ref()
         {
-            let reach = |p: Vec3| points.iter().map(|(q, _)| q.distance_squared(p)).fold(f32::INFINITY, f32::min).sqrt();
-            let feet = ["LEFTFOOT", "RIGHTFOOT", "LEFTTOEBASE", "RIGHTTOEBASE"]
-                .iter()
-                .filter_map(|f| posed_of(f).map(|m| reach(m.w_axis.truncate())))
-                .fold(f32::INFINITY, f32::min);
-            // Off the board (walking, running) the skater carries it; a board
-            // swinging by the legs there is still being carried.
-            let on_board = !s.state.to_bytes().starts_with(b"Biped");
-            let under = if on_board { fade(feet, FEET_NEAR, FEET_FAR) } else { 0.0 };
-            let grips: Vec<f32> = rig.arms.iter().map(|arm| wrist_of(arm).map_or(0.0, |w| fade(reach(w), GRIP_NEAR, GRIP_FAR))).collect();
-            // The host is taller, so a grabbing hand can fall short of the
-            // board: then the upper body leans toward it (about the lowest
-            // spine bone, at most MAX_LEAN), as a person reaching down would.
-            const MAX_LEAN: f32 = 0.45; // radians
-            let grabbing = (0..rig.arms.len()).max_by(|&a, &b| (grips[a] * under).total_cmp(&(grips[b] * under)));
-            if let Some(k) = grabbing.filter(|&k| grips[k] * under > 0.01)
-                && let (Some(spine), Some(wrist)) = (rig.spine, wrist_of(&rig.arms[k]))
+            let raw = board_points_unscaled(board,&s.names,&s.bones,mpu)?;
+            let visual = board_visual_transform(board,&s.names,&s.bones,mpu)?;
+            let clip = s.animation.as_deref().unwrap_or("");
+            // Native hand flags can persist through an exit clip. Release the
+            // render grip over that clip's actual playback phase, so fingers,
+            // arm fitting and replay contacts let go with the body correction.
+            let release = if clip.ends_with("_OUT") { 1.0 - s.animation_phase } else { 1.0 };
+            let double_grab = clip.contains("BLEND_DBL") || clip.contains("GR_GRAB_N_DBL");
+            let double_hold = double_grab && !clip.ends_with("_INTO") && !clip.ends_with("_OUT");
+            let board_root = s.names.iter().position(|name| name == "SKATEBOARD_ROOT")
+                .and_then(|i| s.bones.get(i)).map(Mat4::from_cols_array);
+            let reach = |p: Vec3| raw.iter().map(|(q, _)| visual.transform_point3(*q).distance_squared(p)).fold(f32::INFINITY, f32::min).sqrt();
+            let native_wrists: Vec<_> = rig.arms.iter().map(wrist_of).collect();
+            let rails = if double_grab && let (Some(root), [Some(left), Some(right)]) = (board_root, native_wrists.as_slice()) {
+                let across = basis().transform_vector3(root.x_axis.truncate()).normalize_or(Vec3::X);
+                let left_rail = if (*left - *right).dot(across) >= 0.0 { across } else { -across };
+                Some((from_skate(root.w_axis.truncate(), mpu), [left_rail, -left_rail]))
+            } else { None };
+            let native_contacts: Vec<_> = native_wrists.iter().map(|w| w.and_then(|w| closest_deck_point(board,&raw,w))).collect();
+            let grips: Vec<_> = native_wrists.iter().zip(&native_contacts).enumerate().map(|(k,(w,c))| match (w,c) {
+                (Some(w),Some(c)) => {
+                    let distance = w.distance(*c);
+                    let proximity = fade(distance, GRIP_NEAR, GRIP_FAR);
+                    if carrying { return proximity; }
+                    // Authored hand events allow a wider capture band. Keep proximity
+                    // for clips such as Superman which publish no hand events.
+                    let side = usize::from(rig.arms[k].side == "RIGHT");
+                    let authored = s.grab_hand_weight[side];
+                    let any_authored = s.grab_hand_weight[0].max(s.grab_hand_weight[1]);
+                    if double_hold { return s.grab_weight * release; }
+                    if double_grab && !clip.ends_with("_OUT") { return s.grab_weight * fade(distance, 0.17, 0.28); }
+                    let contact = fade(distance, 0.14, 0.24);
+                    s.grab_weight * release * (authored * contact + (1.0 - any_authored) * proximity)
+                }
+                _ => 0.0,
+            }).collect();
+            let contacts: Vec<_> = native_contacts.iter().zip(&native_wrists).enumerate().map(|(k, (&contact, &wrist))| {
+                let rail = rails.map(|(origin, sides)| (origin, sides[k], 0.06 / mpu));
+                let edge = wrist.filter(|_| !carrying).and_then(|mut p| {
+                    if let (Some((origin, _, _)), Some(root)) = (rail, board_root) {
+                        let along = basis().transform_vector3(root.z_axis.truncate()).normalize();
+                        let position = (p - origin).dot(along);
+                        // Keep the double grip between the shoes and trucks where
+                        // CJ can hold the rails clear of his shoes and knees.
+                        p += along * (position.clamp(-0.15 / mpu, 0.15 / mpu) - position);
+                    }
+                    closest_deck_rim(board, &raw, p, rail)
+                });
+                edge.or(contact).map(|p| visual.transform_point3(p))
+            }).collect();
+            if let Some((_, sides)) = rails {
+                for (k, arm) in rig.arms.iter().enumerate() {
+                    if let Some(authored) = skater_hands[k] {
+                        let palm_normal = authored * rig.bones[arm.hand].bind.y_axis.truncate();
+                        let turn = Quat::from_rotation_arc(palm_normal.normalize(), -sides[k]);
+                        grip_orientations[k] = Some(Quat::IDENTITY.slerp(turn, 0.80) * authored);
+                    }
+                }
+            }
+            if grabbing && !carrying && let Some(root) = board_root
+                && let Some((joint, (_, to_joint))) = board.joints.iter().enumerate().find(|(_, (name, _))| name == "SKATEBOARD_ROOT")
             {
-                let arm = &rig.arms[k];
-                let (pivot, shoulder) = (world[spine].w_axis.truncate(), world[arm.upper].w_axis.truncate());
-                let (to_shoulder, to_wrist) = (shoulder - pivot, wrist - pivot);
-                let arm_reach = (arm.upper_len + arm.fore_len) * 0.98;
-                let (ls, lw) = (to_shoulder.length(), to_wrist.length());
-                if (wrist - shoulder).length() > arm_reach
-                    && ls > 1e-3
-                    && lw > 1e-3
-                    && let Some(axis) = to_shoulder.cross(to_wrist).try_normalize()
-                {
+                let to_bind = (visual * Mat4::from_scale(Vec3::splat(1.0 / mpu)) * basis() * root * *to_joint).inverse();
+                replay_deck_joint = Some(joint);
+                for (k, arm) in rig.arms.iter().enumerate() {
+                    let side = usize::from(arm.side == "RIGHT");
+                    if let Some(contact) = contacts[k] {
+                        let data = &mut replay_grips[side * 7..][..7];
+                        data[0] = grips[k];
+                        data[1..4].copy_from_slice(&to_bind.transform_point3(contact).to_array());
+                        data[4..7].copy_from_slice(&arm.palm.to_array());
+                    }
+                }
+            }
+            let wrists: Vec<_> = rig.arms.iter().enumerate().map(|(k,arm)| contacts[k].map(|c| {
+                let hand = Mat4::from_quat(grip_orientations[k].unwrap_or(rig.facing))*rig.bones[arm.hand].bind;
+                c-hand.transform_vector3(arm.palm)
+            })).collect();
+            grip_targets.clone_from(&contacts);
+            grip_weights.clone_from(&grips);
+            if grabbing && !carrying {
+                let grounded = s.board_mode == BoardPoseMode::GroundGrab;
+                let feet = ["LEFTFOOT", "RIGHTFOOT", "LEFTTOEBASE", "RIGHTTOEBASE"]
+                    .iter()
+                    .filter_map(|f| posed_of(f).map(|m| reach(m.w_axis.truncate())))
+                    .fold(f32::INFINITY, f32::min);
+                let feet_clear = 1.0 - fade(feet, FEET_NEAR, FEET_FAR);
+                let support = s.foot_support[0].max(s.foot_support[1]);
+                free_board = if grounded { 0.0 } else { 1.0 - support * (1.0 - feet_clear) };
+                // Bring the rendered rider within reach of the authored grip points.
+                // Project onto both arms\x27 reachable regions for a two-handed grab.
+                for _ in 0..if grounded { 24 } else { 4 } {
+                    for (k, arm) in rig.arms.iter().enumerate() {
+                        let Some(wrist) = wrists[k].filter(|_| grips[k] > 0.01) else { continue };
+                        let shoulder = world[arm.upper].w_axis.truncate() + body_shift;
+                        let delta = wrist - shoulder;
+                        let max_reach = arm.upper_len + arm.fore_len - 0.003 / mpu;
+                        body_shift += (delta - delta.clamp_length_max(max_reach)) * grips[k];
+                    }
+                    // A grounded board stays supported. Fit the rider's
+                    // translation jointly to arms and legs instead of throwing
+                    // away horizontal reach and compensating with torso tilt.
+                    if grounded { body_shift = supported_body(body_shift); }
+                }
+                body_shift = body_shift.clamp_length_max(if grounded { 0.30 } else { 0.25 } / mpu)
+                    * if grounded { 1.0 } else { feet_clear };
+                if !grounded && free_board<0.99 {
+                    // CJ's longer torso can leave a supported double grab
+                    // out of reach. Lower the hips, then replant the native
+                    // supported feet below, rather than stretching the arms.
+                    let mut drop=0.0_f32;
+                    for (k,arm) in rig.arms.iter().enumerate() {
+                        let side = usize::from(arm.side == "RIGHT");
+                        let anticipation = if clip.ends_with("_OUT") { grips[k] } else { grips[k].max(s.grab_hand_weight[side] * s.grab_weight) };
+                        let Some(wrist) = wrists[k].filter(|_| anticipation > 0.01) else { continue; };
+                        let delta=wrist-world[arm.upper].w_axis.truncate();
+                        let reach=arm.upper_len+arm.fore_len-0.002/mpu;
+                        let horizontal=Vec3::new(delta.x,delta.y,0.0).length_squared();
+                        let required=-delta.z-(reach*reach-horizontal).max(0.0).sqrt();
+                        drop = drop.max(required.max(0.0) * anticipation);
+                    }
+                    body_shift.z-=drop.min(0.30/mpu)*(1.0-free_board);
+                }
+                // Exit clips release the reach correction. Native hand flags
+                // may linger into the catch; treating them as fresh reach
+                // anticipation keeps lowering CJ after the hand has let go.
+                // Fade before the lifted foot regains support instead.
+                if clip.ends_with("_OUT") { body_shift = Vec3::ZERO; }
+                body_shift=filter_body(body_shift);
+            }
+            // Lean for whichever grip still needs reach. In a two-hand hold,
+            // equal grip weights do not imply equal shoulder-to-deck distances.
+            if !carrying && s.board_mode != BoardPoseMode::GroundGrab && let Some(spine) = rig.spine {
+                const MAX_LEAN: f32 = 0.65;
+                let pivot = world[spine].w_axis.truncate();
+                let mut lean = Vec3::ZERO;
+                for (k, arm) in rig.arms.iter().enumerate() {
+                    let Some(wrist) = wrists[k].filter(|_| grips[k] > 0.01) else { continue; };
+                    let (to_shoulder, to_wrist) = (world[arm.upper].w_axis.truncate() - pivot, wrist - body_shift - pivot);
+                    let arm_reach = (arm.upper_len + arm.fore_len) * 0.98;
+                    let (ls, lw) = (to_shoulder.length(), to_wrist.length());
+                    if (to_wrist - to_shoulder).length() <= arm_reach || ls <= 1e-3 || lw <= 1e-3 { continue; }
+                    let Some(axis) = to_shoulder.cross(to_wrist).try_normalize() else { continue; };
                     let apart = to_shoulder.angle_between(to_wrist);
                     let wanted = ((lw * lw + ls * ls - arm_reach * arm_reach) / (2.0 * lw * ls)).clamp(-1.0, 1.0).acos();
-                    let lean = Quat::from_axis_angle(axis, (apart - wanted).clamp(0.0, MAX_LEAN) * grips[k] * under);
+                    lean += axis * (apart - wanted).clamp(0.0, MAX_LEAN) * grips[k];
+                }
+                if lean.length_squared() > 1e-10 {
+                    let turn = Mat4::from_quat(Quat::from_scaled_axis(lean.clamp_length_max(MAX_LEAN)));
                     for (i, fit) in fits.iter_mut().enumerate() {
                         if rig.below(i, spine)
                             && let Some(m) = fit
                         {
-                            *m = Mat4::from_quat(lean) * *m;
+                            *m = turn * *m;
                         }
                     }
                     world = place_all(&fits);
@@ -1661,12 +2407,12 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
             for (k, arm) in rig.arms.iter().enumerate() {
                 let debug = &mut debug[k * DEBUG..(k + 1) * DEBUG];
                 debug[6] = grips[k];
-                debug[7] = under;
-                let grab = grips[k] * under;
-                let Some(wrist) = wrist_of(arm).filter(|_| grab > 0.01) else { continue };
-                let target = world[arm.hand].w_axis.truncate().lerp(wrist, grab);
-                if solve_arm(arm, target - world[arm.upper].w_axis.truncate(), false, &mut fits, debug).is_some() {
-                    if let (Some(skater), Some(own)) = (skater_hands[k], fits[arm.hand]) {
+                debug[7] = if carrying { 0.0 } else { 1.0 };
+                let grab = grips[k];
+                let Some(wrist) = wrists[k].filter(|_| !carrying && grab > 0.01) else { continue };
+                let target = world[arm.hand].w_axis.truncate().lerp(wrist - body_shift, grab);
+                if solve_arm(arm, target - world[arm.upper].w_axis.truncate(), false, grip_orientations[k], &mut fits, debug).is_some() {
+                    if let (Some(skater), Some(own)) = (grip_orientations[k], fits[arm.hand]) {
                         fits[arm.hand] = Some(Mat4::from_quat(quat(&own).slerp(skater, grab)));
                     }
                     again = true;
@@ -1676,8 +2422,8 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
                 world = place_all(&fits);
             }
             for (k, arm) in rig.arms.iter().enumerate() {
-                let reached = world[arm.hand].w_axis.truncate();
-                if let Some(wrist) = wrist_of(arm).filter(|_| grips[k] * under > 0.01) {
+                let reached = world[arm.hand].w_axis.truncate() + body_shift;
+                if let Some(wrist) = wrists[k].filter(|_| !carrying && grips[k] > 0.01) {
                     debug[k * DEBUG + 8] = reached.distance(wrist) * mpu * 100.0;
                 }
             }
@@ -1685,23 +2431,653 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
                 .arms
                 .iter()
                 .enumerate()
-                .map(|(k, arm)| (k, arm, grips[k] * (1.0 - under)))
+                .map(|(k, arm)| (k, arm, grips[k]))
                 .max_by(|a, b| a.2.total_cmp(&b.2));
-            if let Some((k, arm, weight)) = carry.filter(|c| c.2 > 0.01)
-                && let (Some(wrist), Some(skater), Some(own)) = (wrist_of(arm), skater_hands[k], fits[arm.hand])
+            if let Some((k, arm, weight)) = carry.filter(|c| carrying && c.2 > 0.01)
+                && let (Some(contact), Some(skater), Some(own)) = (contacts[k], skater_hands[k], fits[arm.hand])
             {
                 let hand = world[arm.hand];
                 // GRIP_* (centimetres) nudge it further, for test runs.
                 let seat = arm.seat + Vec3::new(tuned("GRIP_X", 0.0), tuned("GRIP_Y", 0.0), tuned("GRIP_Z", 0.0)) * 0.01 / mpu;
                 let roll = Quat::from_axis_angle(hand.x_axis.truncate().normalize_or(Vec3::X), tuned("GRIP_ROLL", 0.0).to_radians());
                 let turn = Quat::IDENTITY.slerp(roll * quat(&own) * skater.inverse(), weight);
-                let to = wrist + (hand.w_axis.truncate() + hand.transform_vector3(seat) - wrist) * weight;
-                board_shift = Mat4::from_translation(to) * Mat4::from_quat(turn) * Mat4::from_translation(-wrist);
+                let to = contact.lerp(hand.w_axis.truncate() + body_shift + hand.transform_vector3(seat),weight);
+                board_shift = Mat4::from_translation(to) * Mat4::from_quat(turn) * Mat4::from_translation(-contact);
             }
         }
+        // Christ Air's cruciform hold: straighten the rendered elbows while
+        // preserving upper-arm direction and the native wrist orientations.
+        // This happens after contact fitting so it cannot be bent back by that
+        // pass. The deck follows the corrected grabbing wrist by translation.
+        if s.christ_extension > 0.0 {
+            let before = world.clone();
+            for (k, arm) in rig.arms.iter().enumerate() {
+                let shoulder = before[arm.upper].w_axis.truncate();
+                let elbow = before[arm.fore].w_axis.truncate();
+                let wrist = before[arm.hand].w_axis.truncate();
+                if let (Some(up), Some(fore)) = ((elbow - shoulder).try_normalize(), (wrist - elbow).try_normalize()) {
+                    let bend = up.angle_between(fore);
+                    let remaining = bend.min(10.0_f32.to_radians());
+                    let straight_fore = Quat::IDENTITY.slerp(Quat::from_rotation_arc(up, fore), remaining / bend.max(1e-6)) * up;
+                    let spread = tuned(
+                        "CHRIST_ARM_SPREAD", 0.95
+                    ).clamp(0.0, 1.0);
+
+                    let elevation = tuned(
+                        "CHRIST_ARM_ELEVATION_DEG", 2.0
+                    ).clamp(-20.0, 20.0).to_radians();
+
+                    let aimed = rig.arms.iter()
+                        .find(|other| other.side != arm.side)
+                        .and_then(|other| {
+                            let opposite =
+                                before[other.upper]
+                                    .w_axis.truncate();
+
+                            let middle =
+                                (shoulder + opposite) * 0.5;
+
+                            let body_up = rig.spine
+                                .map(|i| {
+                                    middle -
+                                    before[i].w_axis.truncate()
+                                })
+                                .and_then(|axis| axis.try_normalize())
+                                .unwrap_or(Vec3::Z);
+
+                            let across = shoulder - opposite;
+
+                            let lateral = (
+                                across -
+                                body_up * across.dot(body_up)
+                            ).try_normalize()?;
+
+                            let desired = (
+                                lateral * elevation.cos() +
+                                body_up * elevation.sin()
+                            ).normalize_or(lateral);
+
+                            Some(
+                                up.lerp(desired, spread)
+                                    .normalize_or(up)
+                            )
+                        })
+                        .unwrap_or(up);
+
+                    let swing =
+                        Quat::from_rotation_arc(up, aimed);
+
+                    let target =
+                        shoulder +
+                        aimed * arm.upper_len +
+                        (swing * straight_fore) * arm.fore_len;
+                    let side =
+                        usize::from(arm.side == "RIGHT");
+
+                    let occupied = grip_weights[k]
+                        .max(s.grab_hand_weight[side])
+                        .clamp(0.0, 1.0);
+
+                    let gesture =
+                        s.christ_gesture_fit[side];
+
+                    let extension =
+                        s.christ_extension *
+                        (1.0 - gesture * (1.0 - occupied));
+
+                    if extension <= 0.0001 {
+                        continue;
+                    }
+
+                    let target =
+                        wrist.lerp(target, extension);
+                    let authored = fits[arm.hand].map(|m| quat(&m));
+                    solve_arm(arm, target - shoulder, false, authored, &mut fits, &mut debug[k * DEBUG..(k + 1) * DEBUG]);
+                    // Re-solving the elbow must not retarget an already fitted
+                    // wrist a second time; keep its pre-correction orientation.
+                    fits[arm.hand] = authored.map(|q| Mat4::from_quat(q));
+                }
+            }
+            world = place_all(&fits);
+            if let Some(board) = s.board.as_ref()
+                && let Ok(points) = board_points(board, &s.names, &s.bones, mpu)
+            {
+                let grip = rig.arms.iter().enumerate().filter_map(|(k, arm)| {
+                    let wrist = wrist_of(arm)?;
+                    let distance = points.iter().map(|(p, _)| p.distance(wrist)).fold(f32::INFINITY, f32::min);
+                    Some((k, fade(distance, GRIP_NEAR, GRIP_FAR)))
+                }).max_by(|a, b| a.1.total_cmp(&b.1));
+                if let Some((k, _)) = grip.filter(|(_, grip)| *grip > 0.5) {
+                    let hand = rig.arms[k].hand;
+                    board_shift = Mat4::from_translation(world[hand].w_axis.truncate() - before[hand].w_axis.truncate()) * board_shift;
+                }
+            }
+        }
+        // Close the actual palm-to-deck constraints after all pose adjustments.
+        // A free deck can follow a retargeted hand; a supported deck stays put.
+        // Alternating board translation and arm IK also handles two-hand holds.
+        if grabbing && !carrying {
+            let strongest = grip_weights.iter().copied().fold(0.0_f32, f32::max);
+            for _ in 0..8 {
+                let mut residual=Vec3::ZERO; let mut total=0.0;let mut maximum=0.0_f32;
+                for (k,arm) in rig.arms.iter().enumerate() {
+                    if let Some(contact)=grip_targets[k].filter(|_|grip_weights[k]>0.01) {
+                        let palm=world[arm.hand].transform_point3(arm.palm)+body_shift;
+                        maximum=maximum.max(palm.distance(board_shift.transform_point3(contact))*grip_weights[k]);
+                        residual+=(palm-board_shift.transform_point3(contact))*grip_weights[k];
+                        total+=grip_weights[k];
+                    }
+                }
+                if total==0.0 || maximum<0.0001/mpu {break;}
+                if free_board > 0.0 {
+                    let current = board_shift.w_axis.truncate();
+                    let target = (current + residual / total) * strongest;
+                    board_shift = Mat4::from_translation(current.lerp(target, free_board));
+                }
+                if s.christ_extension>0.0 {break;} // retain its authored extension correction
+                for (k,arm) in rig.arms.iter().enumerate() {
+                    let Some(contact)=grip_targets[k].filter(|_|grip_weights[k]>0.01) else {continue;};
+                    let hand_rotation=fits[arm.hand].map(|m|quat(&m));
+                    let palm=world[arm.hand].transform_vector3(arm.palm);
+                    let target=board_shift.transform_point3(contact)-body_shift-palm;
+                    let reached=world[arm.hand].w_axis.truncate();
+                    let target=reached.lerp(target,grip_weights[k]);
+                    solve_arm(arm,target-world[arm.upper].w_axis.truncate(),false,hand_rotation,&mut fits,&mut debug[k*DEBUG..(k+1)*DEBUG]);
+                    fits[arm.hand]=hand_rotation.map(Mat4::from_quat);
+                }
+                world=place_all(&fits);
+            }
+        }
+        for (k,arm) in rig.arms.iter().enumerate() {
+            if let Some(contact)=grip_targets[k].filter(|_|grip_weights[k]>0.01) {
+                let palm=world[arm.hand].transform_point3(if carrying { arm.seat } else { arm.palm })+body_shift;
+                debug[k*DEBUG+8]=palm.distance(board_shift.transform_point3(contact))*mpu*100.0;
+            }
+        }
+        // Preserve native supported ankle locations when the reaching body
+        // shifts. Bend each host leg at its own lengths; retain toe/foot axes.
+        if body_shift.length_squared()>1e-12 {
+            let ground_up = (s.board_mode == BoardPoseMode::GroundGrab).then(|| {
+                s.names.iter().position(|name| name == "SKATEBOARD_ROOT")
+                    .and_then(|i| s.bones.get(i))
+                    .map(|m| basis().transform_vector3(Mat4::from_cols_array(m).y_axis.truncate()).normalize_or(Vec3::Z))
+            }).flatten();
+            for (side,weight) in ["LEFT","RIGHT"].into_iter().zip(s.foot_support) {
+                if weight<=0.01 {continue;}
+                let find=|suffix:&str|rig.bones.iter().rposition(|b|b.skate.as_deref()==Some(format!("{side}{suffix}").as_str()));
+                let (Some(hip),Some(knee),Some(ankle),Some(toe))=(find("UPLEG"),find("LEG"),find("FOOT"),find("TOEBASE")) else {continue;};
+                let (s0,e0,w0)=(world[hip].w_axis.truncate(),world[knee].w_axis.truncate(),world[ankle].w_axis.truncate());
+                let (a,b)=((e0-s0).length(),(w0-e0).length());
+                let target=w0-body_shift*weight;
+                let delta=target-s0;let Some(toward)=delta.try_normalize() else {continue;};
+                let d=delta.length().clamp((a-b).abs()+1e-5,a+b-1e-5);
+                let along=(a*a-b*b+d*d)/(2.0*d);let out=(a*a-along*along).max(0.0).sqrt();
+                // A planted knee reference and planted ankle must use the
+                // same animation space when the reaching body translates.
+                let knee_reference=e0-s0-if ground_up.is_some() { body_shift*weight } else { Vec3::ZERO };
+                let pole=knee_reference-toward*knee_reference.dot(toward);
+                let Some(mut pole)=pole.try_normalize() else {continue;};
+                let centre=s0+toward*along;
+                if let Some(up)=ground_up {
+                    let projected=up-toward*up.dot(toward);
+                    let height=projected.length();
+                    if height>1e-5 && out>1e-5 {
+                        let normal=projected/height;
+                        // The feet stay on the deck as the rider translates.
+                        // Keep the authored knee's deck-normal clearance too;
+                        // otherwise the old pole can choose a below-deck bend.
+                        let minimum=(e0-centre-body_shift*weight).dot(up)/(out*height);
+                        let minimum=minimum.clamp(-1.0,1.0);
+                        let current=pole.dot(normal);
+                        if current<minimum {
+                            let side=(pole-normal*current).normalize_or(toward.cross(normal));
+                            pole=normal*minimum+side*(1.0-minimum*minimum).max(0.0).sqrt();
+                        }
+                    }
+                }
+                let e=centre+pole*out;let w=s0+toward*d;
+                let old_up=(e0-s0).normalize();let new_up=(e-s0).normalize();
+                let old_fore=(w0-e0).normalize();let new_fore=(w-e).normalize();
+                let mut up_turn=Quat::from_rotation_arc(old_up,new_up);
+                let mut fore_turn=Quat::from_rotation_arc(old_fore,new_fore);
+                if ground_up.is_some()
+                    && let (Some(old_hinge),Some(new_hinge))=(old_up.cross(old_fore).try_normalize(),new_up.cross(new_fore).try_normalize())
+                {
+                    // Carry the knee plane with both segments. Independent
+                    // shortest arcs can add relative thigh/shin twist, collapsing
+                    // the skin even while segment lengths and bend stay valid.
+                    let frame=|axis:Vec3,hinge:Vec3|bevy::math::Mat3::from_cols(axis,hinge.cross(axis),hinge);
+                    up_turn=Quat::from_mat3(&(frame(new_up,new_hinge)*frame(old_up,old_hinge).transpose())).normalize();
+                    fore_turn=Quat::from_mat3(&(frame(new_fore,new_hinge)*frame(old_fore,old_hinge).transpose())).normalize();
+                }
+                let rotate=|m:Mat4,q:Quat,p:Vec3|{let mut m=Mat4::from_quat(q)*m;m.w_axis=p.extend(1.0);m};
+                world[hip]=rotate(world[hip],up_turn,s0);world[knee]=rotate(world[knee],fore_turn,e);
+                let shift=w-w0;world[ankle].w_axis=(world[ankle].w_axis.truncate()+shift).extend(1.0);
+                world[toe].w_axis=(world[toe].w_axis.truncate()+shift).extend(1.0);
+            }
+        }
+        // Christ Air: extend free legs in the animated body frame.
+        // Preserve bone lengths and the complete ankle/toe hierarchy.
+        if s.christ_extension > 0.0
+            && s.board_mode == BoardPoseMode::AirGrab
+        {
+            let extension = tuned(
+                "CHRIST_LEG_EXTENSION", 0.90
+            ).clamp(0.0, 1.0);
+
+            let knee_bend = tuned(
+                "CHRIST_KNEE_DEG", 30.0
+            ).clamp(0.0, 35.0).to_radians();
+
+            let spread = tuned(
+                "CHRIST_LEG_SPREAD_DEG", 4.0
+            ).clamp(0.0, 20.0).to_radians();
+
+            let find_leg = |side: &str, part: &str| {
+                let name = format!("{side}{part}");
+
+                rig.bones.iter().rposition(
+                    |bone| bone.skate.as_deref()
+                        == Some(name.as_str())
+                )
+            };
+
+            let rotate_chain = |
+                matrices: &mut [Mat4],
+                root: usize,
+                pivot: Vec3,
+                rotation: Quat
+            | {
+                let transform =
+                    Mat4::from_translation(pivot) *
+                    Mat4::from_quat(rotation) *
+                    Mat4::from_translation(-pivot);
+
+                for (i, matrix) in matrices
+                    .iter_mut().enumerate()
+                {
+                    if rig.below(i, root) {
+                        *matrix = transform * *matrix;
+                    }
+                }
+            };
+
+            if let (Some(left), Some(right)) = (
+                find_leg("LEFT", "UPLEG"),
+                find_leg("RIGHT", "UPLEG")
+            ) {
+                let left_pos =
+                    world[left].w_axis.truncate();
+
+                let right_pos =
+                    world[right].w_axis.truncate();
+
+                let hips =
+                    (left_pos + right_pos) * 0.5;
+
+                let body_up = if rig.arms.len() >= 2 {
+                    let shoulders = (
+                        world[rig.arms[0].upper]
+                            .w_axis.truncate() +
+                        world[rig.arms[1].upper]
+                            .w_axis.truncate()
+                    ) * 0.5;
+
+                    (shoulders - hips)
+                        .normalize_or(Vec3::Z)
+                } else {
+                    Vec3::Z
+                };
+
+                for (side, support) in
+                    ["LEFT", "RIGHT"].into_iter()
+                        .zip(s.foot_support)
+                {
+                    let weight =
+                        s.christ_extension *
+                        extension *
+                        (1.0 - support.clamp(0.0, 1.0));
+
+                    if weight <= 0.001 {
+                        continue;
+                    }
+
+                    let (
+                        Some(hip),
+                        Some(knee),
+                        Some(ankle)
+                    ) = (
+                        find_leg(side, "UPLEG"),
+                        find_leg(side, "LEG"),
+                        find_leg(side, "FOOT")
+                    ) else {
+                        continue;
+                    };
+
+                    let hip_pos =
+                        world[hip].w_axis.truncate();
+
+                    let knee_pos =
+                        world[knee].w_axis.truncate();
+
+                    let Some(upper) =
+                        (knee_pos - hip_pos)
+                            .try_normalize()
+                    else {
+                        continue;
+                    };
+
+                    let across = hip_pos - hips;
+
+                    let outward = (
+                        across -
+                        body_up * across.dot(body_up)
+                    ).normalize_or(Vec3::ZERO);
+
+                    let desired = (
+                        -body_up * spread.cos() +
+                        outward * spread.sin()
+                    ).normalize_or(-body_up);
+
+                    let target_upper =
+                        upper.lerp(desired, weight)
+                            .normalize_or(upper);
+
+                    rotate_chain(
+                        &mut world,
+                        hip,
+                        hip_pos,
+                        Quat::from_rotation_arc(
+                            upper, target_upper
+                        )
+                    );
+
+                    let knee_pos =
+                        world[knee].w_axis.truncate();
+
+                    let ankle_pos =
+                        world[ankle].w_axis.truncate();
+
+                    let Some(shin) =
+                        (ankle_pos - knee_pos)
+                            .try_normalize()
+                    else {
+                        continue;
+                    };
+
+                    let thigh =
+                        (knee_pos - hip_pos)
+                            .normalize_or(target_upper);
+
+                    let bend =
+                        thigh.angle_between(shin);
+
+                    if bend > 0.00001 {
+                        let wanted =
+                            bend + (
+                                bend.min(knee_bend) - bend
+                            ) * weight;
+
+                        let target_shin =
+                            Quat::IDENTITY.slerp(
+                                Quat::from_rotation_arc(
+                                    thigh, shin
+                                ),
+                                wanted / bend
+                            ) * thigh;
+
+                        rotate_chain(
+                            &mut world,
+                            knee,
+                            knee_pos,
+                            Quat::from_rotation_arc(
+                                shin,
+                                target_shin
+                                    .normalize_or(shin)
+                            )
+                        );
+                    }
+                }
+            }
+        }
+
         // Skate's bones are relative to the skater (animation space); the root
         // places them in the world.
-        let root = Mat4::from_cols_array(&s.pose.as_ref().map(|p| p.root).unwrap_or_default());
+        if tuned("GROUND_AIR_DOUBLE_POSE", 1.0) > 0.5 {
+            let board_frame = (|| -> Option<Mat4> {
+                let board = s.board.as_ref()?;
+                let i = s.names.iter()
+                    .position(|n| n == "SKATEBOARD_ROOT")?;
+                let raw = Mat4::from_cols_array(s.bones.get(i)?);
+                let converted = basis() * raw * basis().inverse();
+                let visual = board_visual_transform(
+                    board, &s.names, &s.bones, mpu
+                ).ok()?;
+
+                let origin = visual.transform_point3(
+                    from_skate(raw.w_axis.truncate(), mpu)
+                );
+
+                Some(board_shift * Mat4::from_rotation_translation(
+                    Quat::from_mat4(&converted).normalize(),
+                    origin
+                ))
+            })();
+
+            let left = rig.bones.iter()
+                .rposition(|b| b.skate.as_deref() == Some("LEFTFOOT"));
+            let right = rig.bones.iter()
+                .rposition(|b| b.skate.as_deref() == Some("RIGHTFOOT"));
+
+            if let (Some(frame), Some(l), Some(r)) =
+                (board_frame, left, right) {
+
+                let foot_axis =
+                    posed_of("LEFTFOOT")
+                        .zip(posed_of("RIGHTFOOT"))
+                        .map(|(left, right)| {
+                            left.w_axis.truncate()
+                                - right.w_axis.truncate()
+                        })
+                        .unwrap_or_else(|| {
+                            world[l].w_axis.truncate()
+                                - world[r].w_axis.truncate()
+                        });
+
+                let frame =
+                    if frame.y_axis.truncate()
+                        .dot(foot_axis) < 0.0
+                    {
+                        frame * Mat4::from_quat(
+                            Quat::from_axis_angle(
+                                Vec3::Z,
+                                std::f32::consts::PI
+                            )
+                        )
+                    } else {
+                        frame
+                    };
+
+                let inv = frame.inverse();
+
+                let slot =
+                    s.ground_air_stance_key.min(1) as usize;
+
+                if s.ground_air_last_slot != Some(slot)
+                    || !s.ground_air_stance_stable
+                {
+                    s.ground_air_blend = 0.0;
+                }
+
+                s.ground_air_last_slot = Some(slot);
+
+                if !s.ground_air_cache_checked[slot] {
+                    s.ground_air_cache_checked[slot] = true;
+
+                    if let Some(path) =
+                        ground_double_cache_path(s, rig, slot)
+                    {
+                        if let Ok(data) = std::fs::read(&path) {
+                            if let Ok(saved) =
+                                serde_json::from_slice::<Vec<[f32; 16]>>(&data)
+                            {
+                                let matrices: Vec<Mat4> = saved.iter()
+                                    .map(Mat4::from_cols_array)
+                                    .collect();
+
+                                if matrices.len() == world.len()
+                                    && matrices.iter().all(|m| {
+                                        m.is_finite()
+                                        && m.determinant().abs() > 1e-6
+                                    })
+                                {
+                                    s.ground_air_pose[slot] =
+                                        Some(matrices);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let capture =
+                    s.board_mode == BoardPoseMode::AirGrab
+                    && s.animation.as_deref() == Some("BLEND_DBL_TWEAK")
+                    && s.animation_phase >= 0.15
+                    && s.foot_support.iter().all(|&v| v > 0.95)
+                    && grip_weights.len() == 2
+                    && grip_weights.iter().all(|&v| v > 0.95)
+                    && debug.get(8).is_some_and(
+                        |&v| v.is_finite() && v < 1.0
+                    )
+                    && debug.get(17).is_some_and(
+                        |&v| v.is_finite() && v < 1.0
+                    );
+
+                let capture =
+                    capture && s.ground_air_stance_stable;
+
+                let new_capture =
+                    capture && s.ground_air_pose[slot].is_none();
+
+                if new_capture {
+                    s.ground_air_pose[slot] = Some(
+                        world.iter().map(|m| {
+                            inv * Mat4::from_translation(body_shift) * *m
+                        }).collect()
+                    );
+                }
+
+                if new_capture {
+                    if let Some(saved) = &s.ground_air_pose[slot] {
+                        if let Some(path) =
+                            ground_double_cache_path(s, rig, slot)
+                        {
+                            let data: Vec<[f32; 16]> = saved.iter()
+                                .map(Mat4::to_cols_array)
+                                .collect();
+
+                            if let Ok(bytes) =
+                                serde_json::to_vec(&data)
+                            {
+                                if let Some(parent) = path.parent() {
+                                    if std::fs::create_dir_all(parent).is_ok() {
+                                        let _ = std::fs::write(&path, bytes);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let grounded = matches!(
+                    s.board_mode,
+                    BoardPoseMode::GroundGrab | BoardPoseMode::Riding
+                );
+
+                let want_pose =
+                    s.board_mode == BoardPoseMode::GroundGrab
+                    && matches!(
+                        s.animation.as_deref(),
+                        Some("BLEND_DBLGRAB") |
+                        Some("BLEND_DBLGRAB_INTO")
+                    )
+                    && s.ground_air_pose[slot].is_some();
+
+                if grounded
+                    && s.ground_air_stance_stable
+                    && s.ground_air_pose[slot].is_some()
+                {
+                    let target: f32 = if want_pose { 1.0 } else { 0.0 };
+                    let step = (elapsed / 8.0).clamp(0.0, 1.0);
+
+                    s.ground_air_blend +=
+                        (target - s.ground_air_blend)
+                            .clamp(-step, step);
+                } else {
+                    s.ground_air_blend = 0.0;
+                }
+
+                if s.ground_air_blend > 0.0
+                    && let Some(reference) = &s.ground_air_pose[slot]
+                    && reference.len() == world.len()
+                {
+                    let offset = Mat4::from_translation(-body_shift);
+
+                    for (m, saved) in world.iter_mut().zip(reference) {
+                        let target = offset * frame * *saved;
+                        *m = render_transform(
+                            *m, target, s.ground_air_blend
+                        );
+                    }
+
+                    replay_grips = [0.0; 14];
+                    replay_deck_joint = None;
+                }
+            } else {
+                s.ground_air_blend = 0.0;
+            }
+        } else {
+            s.ground_air_blend = 0.0;
+        }
+
+        // Correct clothing vertices weighted to the unmapped
+        // skin root. Apply only after the final pose and
+        // contact corrections, without moving its children.
+
+        let pelvis_root_follow =
+            tuned("PELVIS_ROOT_FOLLOW", 1.0)
+                .clamp(0.0, 1.0);
+
+        if pelvis_root_follow > 0.0 {
+            if let Some(pelvis) = rig.bones.iter()
+                .position(|bone| {
+                    bone.skate.as_deref() == Some("HIPS")
+                })
+            {
+                if let Some(skin_root) =
+                    rig.bones[pelvis].parent
+                {
+                    if rig.bones[skin_root].parent.is_none()
+                        && rig.bones[skin_root].skate.is_none()
+                    {
+                        let target =
+                            world[pelvis] *
+                            rig.bones[pelvis].bind.inverse() *
+                            rig.bones[skin_root].bind;
+
+                        if target.is_finite() {
+                            world[skin_root] = render_transform(
+                                world[skin_root],
+                                target,
+                                pelvis_root_follow
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        let root = Mat4::from_cols_array(&s.pose.as_ref().map(|p| p.root).unwrap_or_default()) * Mat4::from_translation(body_shift);
         let out = unsafe { std::slice::from_raw_parts_mut(out, n * 16) };
         for (dst, w) in out.chunks_exact_mut(16).zip(&world) {
             let placed = root * *w;
@@ -1710,9 +3086,119 @@ pub unsafe extern "C" fn sk_rig_pose(session: *mut SkSession, out: *mut f32, cou
             }
             dst.copy_from_slice(&placed.to_cols_array());
         }
+        if let Some(path) = trace_path {
+            use std::io::Write;
+            let matrices = |v: &[Mat4]| v.iter().map(Mat4::to_cols_array).collect::<Vec<_>>();
+            let source: Vec<_> = ["HIPS", "SPINE2", "LEFTARM", "LEFTFOREARM", "LEFTHAND", "RIGHTARM", "RIGHTFOREARM", "RIGHTHAND",
+                "LEFTUPLEG", "LEFTLEG", "LEFTFOOT", "LEFTTOEBASE", "RIGHTUPLEG", "RIGHTLEG", "RIGHTFOOT", "RIGHTTOEBASE", "SKATEBOARD_ROOT"]
+                .iter().filter_map(|name| posed_of(name).map(|m| (*name, m.to_cols_array()))).collect();
+            let entry = serde_json::json!({"tick": s.pose.as_ref().map(|p| p.tick),
+"ground_air_stance_key": s.ground_air_stance_key,
+"ground_air_stance_stable": s.ground_air_stance_stable,
+"ground_air_slot": s.ground_air_last_slot,
+"travel_root": s.pose.as_ref().map(|p| p.root),
+"travel_velocity": s.pose.as_ref().map(|p| p.velocity), "render_time":s.render_time, "gesture": gesturing,
+                "stage": diagnostic_stage, "animation_phase":s.animation_phase, "christ_extension": s.christ_extension, "push_arm_fit": s.push_arm_fit * compact,
+                "handcuffs_fit": s.handcuffs_fit * compact, "animation":s.animation,"board_mode":match s.board_mode {BoardPoseMode::Riding=>"riding",BoardPoseMode::GroundGrab=>"ground-grab",BoardPoseMode::AirGrab=>"air-grab",BoardPoseMode::Carrying=>"carrying",BoardPoseMode::Free=>"free"},
+                "grip_targets":grip_targets.iter().map(|c|c.map(|c|board_shift.transform_point3(c).to_array())).collect::<Vec<_>>(),
+                "grip_weights":grip_weights,"grab_hands":s.grab_hands,"foot_support":s.foot_support,"body_shift":body_shift.to_array(),"board_shift":board_shift.to_cols_array(),
+                "helper_swing": tuned("HELPER_SWING", 1.0), "source": source,
+                "bind": rig.bones.iter().map(|b| (b.skate.as_deref(), b.parent, b.bind.to_cols_array())).collect::<Vec<_>>(),
+                "fitted": matrices(&place_all(fitted_trace.as_ref().unwrap())),
+                "initial": matrices(initial_trace.as_ref().unwrap()), "final": matrices(&world), "debug": debug});
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(f, "{entry}");
+            }
+        }
         s.rig_debug = debug;
+        s.replay_grips = replay_grips;
+        s.replay_deck_joint = replay_deck_joint;
         s.board_shift = board_shift;
+        s.contact_time = s.render_time;
+        s.contact_body_shift=body_shift;
         Ok(n as c_int)
+    })();
+    report(done, -1)
+}
+
+/// Weight, deck-bind-space contact and hand-local palm offset for each arm.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_replay_grips(session: *mut SkSession, out: *mut f32) -> c_int {
+    report((|| {
+        let s = unsafe { handle(session) }?;
+        if out.is_null() { return Err("out is null".into()); }
+        unsafe { std::slice::from_raw_parts_mut(out, 14) }.copy_from_slice(&s.replay_grips);
+        Ok(s.replay_deck_joint.map_or(-1, |joint| joint as c_int))
+    })(), -1)
+}
+
+/// Native push-contact counters accumulated on the worker, including ticks
+/// between host frames. Left/right are anatomical, independent of stance.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SkPushState {
+    active: u32,
+    contact_foot: i32,
+    contacts: [u32; 2],
+    speed: f32,
+}
+impl Default for SkPushState {
+    fn default() -> Self { Self { active: 0, contact_foot: -1, contacts: [0; 2], speed: 0.0 } }
+}
+const _: () = assert!(size_of::<SkPushState>() == 20);
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_preparing_pop(session: *mut SkSession) -> c_int {
+    report((|| { let s = unsafe { handle(session) }?; Ok(c_int::from(s.snapshot.preparing)) })(), -1)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_push_state(session: *mut SkSession, out: *mut SkPushState) -> c_int {
+    report((|| {
+        let s = unsafe { handle(session) }?;
+        let out = unsafe { out.as_mut() }.ok_or("out is null")?;
+        *out = s.snapshot.push;
+        Ok(0)
+    })(), -1)
+}
+
+/// Left/right push contact weight and sample time relative to SkPose.tick.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_pose_contacts(session: *mut SkSession, out: *mut f32) -> c_int {
+    report((|| {
+        let s = unsafe { handle(session) }?;
+        let pose = s.pose.as_ref().ok_or("no pose yet")?;
+        if out.is_null() { return Err("out is null".into()); }
+        let values = [s.push_contact[0], s.push_contact[1], (s.render_time - pose.tick as f64) as f32];
+        unsafe { std::slice::from_raw_parts_mut(out, 3) }.copy_from_slice(&values);
+        Ok(0)
+    })(), -1)
+}
+
+/// Published trick-plant weights and the native surface point and normal.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_ground_plant(session: *mut SkSession, out: *mut f32) -> c_int {
+    report((|| {
+        let s = unsafe { handle(session) }?;
+        if out.is_null() { return Err("out is null".into()); }
+        unsafe { std::slice::from_raw_parts_mut(out, 8) }.copy_from_slice(&s.ground_plant);
+        Ok(0)
+    })(), -1)
+}
+
+/// Render-only support from the SAME published pose used by the rig and board.
+/// Does not change native input, animation, collision or physics.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_foot_support(session: *mut SkSession, out: *mut f32) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        if out.is_null() { return Err("out is null".into()); }
+        let root = Mat4::from_cols_array(&s.pose.as_ref().ok_or("no pose yet")?.root);
+        let up = s.names.iter().position(|n| n == "SKATEBOARD_ROOT")
+            .and_then(|i| s.bones.get(i))
+            .map(|b| root.transform_vector3(basis().transform_vector3(Mat4::from_cols_array(b).y_axis.truncate())).normalize_or_zero())
+            .ok_or("no skateboard root")?;
+        let values = [s.foot_support[0], s.foot_support[1], up.x, up.y, up.z];
+        unsafe { std::slice::from_raw_parts_mut(out, 5) }.copy_from_slice(&values);
+        Ok(0)
     })();
     report(done, -1)
 }
@@ -1779,6 +3265,8 @@ struct Board {
     surfaces: Vec<(u32, u32, usize)>, // first vertex, vertex count, texture
     indices: Vec<Vec<u16>>,
     textures: Vec<BoardTexture>,
+    deck_rim: Vec<[u16; 2]>,
+    scale_pivot: Vec3, // board-root local, at the level of the bind-pose tires
 }
 
 /// One half of IW4's packed texture coordinates (Vec2UnpackTexCoords).
@@ -1811,7 +3299,8 @@ fn load_board(root: &std::path::Path) -> Result<Board, String> {
             return Err(format!("board texture {i} is not {}x{} RGBA", t.width, t.height));
         }
     }
-    let mut board = Board { joints, vertices: Vec::new(), uvs: Vec::new(), surfaces: Vec::new(), indices: Vec::new(), textures: file.textures };
+    let mut board = Board { joints, vertices: Vec::new(), uvs: Vec::new(), surfaces: Vec::new(), indices: Vec::new(), textures: file.textures,
+        deck_rim: Vec::new(), scale_pivot: Vec3::ZERO };
     for (i, s) in file.surfaces.into_iter().enumerate() {
         let bad = s.texture >= board.textures.len()
             || s.vertices.len() > usize::from(u16::MAX)
@@ -1825,12 +3314,52 @@ fn load_board(root: &std::path::Path) -> Result<Board, String> {
         board.uvs.extend(s.vertices.iter().map(|v| [unpack_half(v.uv >> 16), unpack_half(v.uv)]));
         board.vertices.extend(s.vertices);
     }
+    if let Some((first, count, _)) = board.surfaces.first() {
+        board.deck_rim = deck_rim(&board.vertices[*first as usize..(*first + *count) as usize], &board.indices[0]);
+    }
+    if let Some((_, to_root)) = board.joints.iter().find(|(name, _)| name == "SKATEBOARD_ROOT") {
+        let tire_height = board.vertices.iter().filter(|v| v.joints.iter().zip(v.weights).any(|(&joint, weight)| {
+            weight > 0.5 && board.joints[joint].0.contains("_WHEEL")
+        })).map(|v| to_root.transform_point3(Vec3::from_array(v.position)).y)
+            .filter(|height| height.is_finite()).min_by(f32::total_cmp);
+        if let Some(height) = tire_height { board.scale_pivot.y = height; }
+    }
     Ok(board)
+}
+
+/// The lip where the grip-tape surface meets the deck's sidewall. Weld by
+/// position because the two surfaces can duplicate vertices at a UV seam.
+fn deck_rim(vertices: &[BoardVertex], indices: &[u16]) -> Vec<[u16; 2]> {
+    let mut edges = std::collections::BTreeMap::new();
+    for t in indices.chunks_exact(3) {
+        let position = |i: u16| Vec3::from_array(vertices[i as usize].position);
+        let (a, b, c) = (position(t[0]), position(t[1]), position(t[2]));
+        let Some(normal) = (b - a).cross(c - a).try_normalize() else { continue; };
+        let face = if normal.y > 0.65 { 1 } else if normal.y > -0.65 { 2 } else { 4 };
+        for pair in [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]] {
+            let mut key = pair.map(|i| vertices[i as usize].position.map(|x| if x == 0.0 { 0 } else { x.to_bits() }));
+            key.sort_unstable();
+            let (faces, _) = edges.entry(key).or_insert((0, pair));
+            *faces |= face;
+        }
+    }
+    edges.into_values().filter_map(|(faces, pair)| (faces == 3).then_some(pair)).collect()
+}
+
+fn closest_deck_rim(board: &Board, points: &[(Vec3, Vec3)], p: Vec3, rail: Option<(Vec3, Vec3, f32)>) -> Option<Vec3> {
+    let offset = board.surfaces.first()?.0 as usize;
+    board.deck_rim.iter().filter_map(|[a, b]| {
+        let (a, b) = (points[offset + *a as usize].0, points[offset + *b as usize].0);
+        let edge = b - a;
+        let len = edge.length_squared();
+        if let Some((origin, side, width)) = rail && ((a + b) * 0.5 - origin).dot(side) < width { return None; }
+        (len > 1e-12).then(|| a + edge * ((p - a).dot(edge) / len).clamp(0.0, 1.0))
+    }).min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
 }
 
 /// The board's vertices (position, normal) where the skater holds it, in
 /// root-relative host space.
-fn board_points(board: &Board, names: &[String], bones: &[[f32; 16]], mpu: f32) -> Result<Vec<(Vec3, Vec3)>, String> {
+fn board_points_unscaled(board: &Board, names: &[String], bones: &[[f32; 16]], mpu: f32) -> Result<Vec<(Vec3, Vec3)>, String> {
     // Only the bones the vertices use need to exist in the skater.
     let mut used = vec![false; board.joints.len()];
     for v in &board.vertices {
@@ -1865,6 +3394,38 @@ fn board_points(board: &Board, names: &[String], bones: &[[f32; 16]], mpu: f32) 
             (from_skate(p, mpu), b.transform_vector3(normal))
         })
         .collect())
+}
+
+fn closest_triangle_point(p:Vec3,a:Vec3,b:Vec3,c:Vec3)->Vec3 {
+    let (ab,ac,ap)=(b-a,c-a,p-a);let (d1,d2)=(ab.dot(ap),ac.dot(ap));
+    if d1<=0.0&&d2<=0.0{return a;}
+    let bp=p-b;let (d3,d4)=(ab.dot(bp),ac.dot(bp));if d3>=0.0&&d4<=d3{return b;}
+    let vc=d1*d4-d3*d2;if vc<=0.0&&d1>=0.0&&d3<=0.0{return a+ab*(d1/(d1-d3));}
+    let cp=p-c;let (d5,d6)=(ab.dot(cp),ac.dot(cp));if d6>=0.0&&d5<=d6{return c;}
+    let vb=d5*d2-d1*d6;if vb<=0.0&&d2>=0.0&&d6<=0.0{return a+ac*(d2/(d2-d6));}
+    let va=d3*d6-d5*d4;if va<=0.0&&d4-d3>=0.0&&d5-d6>=0.0{return b+(c-b)*((d4-d3)/((d4-d3)+(d5-d6)));}
+    let sum=va+vb+vc;if sum.abs()<1e-12{return a;}
+    a+ab*(vb/sum)+ac*(vc/sum)
+}
+fn closest_deck_point(board:&Board,points:&[(Vec3,Vec3)],p:Vec3)->Option<Vec3>{
+    let offset=board.surfaces.first()?.0 as usize;
+    board.indices.first()?.chunks_exact(3).filter_map(|t|{
+        let (a,b,c)=(points.get(offset+t[0] as usize)?.0,points.get(offset+t[1] as usize)?.0,points.get(offset+t[2] as usize)?.0);
+        let q=closest_triangle_point(p,a,b,c);q.is_finite().then_some(q)
+    }).min_by(|a,b|a.distance_squared(p).total_cmp(&b.distance_squared(p)))
+}
+// Keep the tread plane at its native level when scaling the board. The same
+// anchor serves the visual deck, grip targets and recorded replay joints.
+fn board_visual_transform(board: &Board, names: &[String], bones: &[[f32;16]], mpu: f32) -> Result<Mat4,String> {
+    let root = names.iter().position(|n| n == "SKATEBOARD_ROOT").and_then(|i| bones.get(i))
+        .ok_or("No skateboard root for visual sizing")?;
+    let pivot = from_skate(Mat4::from_cols_array(root).transform_point3(board.scale_pivot), mpu);
+    let scale = tuned("BOARD_VISUAL_SCALE",1.20).clamp(1.0,1.5);
+    Ok(Mat4::from_translation(pivot)*Mat4::from_scale(Vec3::splat(scale))*Mat4::from_translation(-pivot))
+}
+fn board_points(board: &Board, names: &[String], bones: &[[f32;16]], mpu: f32) -> Result<Vec<(Vec3,Vec3)>,String> {
+    let transform = board_visual_transform(board,names,bones,mpu)?;
+    Ok(board_points_unscaled(board,names,bones,mpu)?.into_iter().map(|(p,n)| (transform.transform_point3(p),n)).collect())
 }
 
 /// The skateboard's surfaces (loaded from board.json on the first call):
@@ -1938,7 +3499,8 @@ pub unsafe extern "C" fn sk_board_joints(session: *mut SkSession, out: *mut f32,
         let s = unsafe { handle(session) }?;
         let board = s.board.as_ref().ok_or("call sk_board_mesh first")?;
         let pose = s.pose.as_ref().ok_or("no pose yet: call sk_activate first")?;
-        let world = Mat4::from_cols_array(&pose.root) * s.board_shift * Mat4::from_scale(Vec3::splat(1.0 / s.meters_per_unit)) * basis();
+        let visual = board_visual_transform(board,&s.names,&s.bones,s.meters_per_unit)?;
+        let world = Mat4::from_cols_array(&pose.root) * s.board_shift * visual * Mat4::from_scale(Vec3::splat(1.0 / s.meters_per_unit)) * basis();
         let n = board.joints.len().min(max as usize);
         if n > 0 && out.is_null() {
             return Err("out is null".into());
@@ -1950,6 +3512,26 @@ pub unsafe extern "C" fn sk_board_joints(session: *mut SkSession, out: *mut f32,
                 None => Mat4::IDENTITY, // a joint no vertex uses (see board_points)
             };
             dst.copy_from_slice(&m.to_cols_array());
+        }
+        Ok(board.joints.len() as c_int)
+    })();
+    report(done, -1)
+}
+
+/// Bind-mesh pivots for skin-matrix replay interpolation. A skin matrix's
+/// translation is NOT its joint centre: it contains the rotating inverse bind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_board_pivots(session: *mut SkSession, out: *mut f32, max: u32) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        let board = s.board.as_ref().ok_or("call sk_board_mesh first")?;
+        let n = board.joints.len().min(max as usize);
+        if n > 0 && out.is_null() { return Err("out is null".into()); }
+        if n > 0 {
+            let dst = unsafe { std::slice::from_raw_parts_mut(out, n * 3) };
+            for ((_, bind), p) in board.joints.iter().zip(dst.chunks_exact_mut(3)) {
+                p.copy_from_slice(&bind.inverse().transform_point3(Vec3::ZERO).to_array());
+            }
         }
         Ok(board.joints.len() as c_int)
     })();
@@ -2018,8 +3600,19 @@ pub unsafe extern "C" fn sk_activate(session: *mut SkSession, position: *const f
             w.track.reset_state(&w.session);
             Ok(pose)
         })?;
-        s.fresh = None; // an older step's pose, from before the teleport
-        s.store(pose)?;
+        s.previous = None;
+        s.fraction = None;
+        s.unpublished = false;
+        s.pending_dt = 0.;
+        s.contact_time = pose.tick as f64;
+        s.contact_body_shift=Vec3::ZERO;
+        s.christ_extension = 0.0;
+        s.christ_gesture_fit = [0.0; 2];
+        s.render_time = pose.tick as f64;
+        s.push_arm_fit = 0.0;
+        s.handcuffs_fit = 0.0;
+        s.store(&pose, None, 1.0)?;
+        s.latest = Some(pose);
         Ok(0)
     })();
     report(done, -1)
@@ -2089,7 +3682,8 @@ pub unsafe extern "C" fn sk_update(session: *mut SkSession, dt: f32) -> c_int {
     let done = (|| -> Result<c_int, String> {
         let s = unsafe { handle(session) }?;
         let dt = if dt.is_finite() { dt.clamp(0., 0.1) } else { 0. };
-        let stepped = s.call(move |w| w.update(dt))?;
+        let dt = (dt + std::mem::take(&mut s.pending_dt)).min(MAX_BACKLOG_SECONDS);
+        let stepped = s.call(move |w| w.update(dt, false))?;
         let steps = s.keep(stepped)?;
         Ok(steps + std::mem::take(&mut s.unreported))
     })();
@@ -2097,21 +3691,37 @@ pub unsafe extern "C" fn sk_update(session: *mut SkSession, dt: f32) -> c_int {
 }
 
 /// `sk_update` without waiting for it: takes the results of the update the
-/// last call started (waiting for it only if it hasn't finished), then
-/// starts the next one on the engine thread and returns. The host's frame
-/// and the engine's steps run side by side; the pose, feedback and score it
-/// reads are one host frame old. Returns the steps the finished update ran
-/// (0 on the first call). Any other call first takes the update under way.
+/// last call started, then starts the next one on the engine thread.
+/// During a wipeout, keep drawing the last completed pose if the physics
+/// update is still running, and send the elapsed time with the next job.
+/// Returns the completed step count, which can be zero.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sk_update_async(session: *mut SkSession, dt: f32) -> c_int {
     let done = (|| -> Result<c_int, String> {
         let s = unsafe { handle(session) }?;
         let dt = if dt.is_finite() { dt.clamp(0., 0.1) } else { 0. };
-        let steps = s.settle()? + std::mem::take(&mut s.unreported);
+        let dt = (dt + std::mem::take(&mut s.pending_dt)).min(MAX_BACKLOG_SECONDS);
+        let completed = if is_wipeout(s.snapshot.feedback.state) {
+            match s.inflight.take() {
+                Some(answer) => match answer.try_recv() {
+                    Ok(result) => s.keep(result?)?,
+                    Err(mpsc::TryRecvError::Empty) => {
+                        s.inflight = Some(answer);
+                        s.pending_dt = dt;
+                        return Ok(std::mem::take(&mut s.unreported));
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => return Err(crashed()),
+                },
+                None => 0,
+            }
+        } else {
+            s.settle()?
+        };
+        let steps = completed + std::mem::take(&mut s.unreported);
         let jobs = s.jobs.as_ref().ok_or("the session is closed")?;
         let (reply, answer) = mpsc::sync_channel(1);
         jobs.send(Box::new(move |w| {
-            let _ = reply.send(w.update(dt));
+            let _ = reply.send(w.update(dt, true));
         }))
         .map_err(|_| crashed())?;
         s.inflight = Some(answer);
@@ -2136,12 +3746,17 @@ pub unsafe extern "C" fn sk_step(session: *mut SkSession, controls: *const SkCon
                 input.buttons &= !(0x0200 | 0x1000 | 0x2000); // as InputFrame::skitch_filter: RB, A, B
             }
             w.session.collect_marker_time(1. / 60.); // one fixed step of the marker's hold timer
+            w.apply_character_input();
             w.session.tick(input)?;
             w.track.tick(&mut w.session, w.meters_per_unit);
             Ok(w.session.pose())
         })?;
-        s.fresh = None; // older than this step
-        s.store(pose)?;
+        s.previous = None;
+        s.fraction = None;
+        s.unpublished = false;
+        s.pending_dt = 0.;
+        s.store(&pose, None, 1.0)?;
+        s.latest = Some(pose);
         Ok(1)
     })();
     report(done, -1)
@@ -2191,6 +3806,19 @@ pub unsafe extern "C" fn sk_set_stance(session: *mut SkSession, goofy: c_int) ->
     report(done, -1)
 }
 
+/// Authored Skate posture: 1 Stiff, 2 Slouch, 3 Buff. Profile changes preserve
+/// playback time and excluded motions; applied through the host pause menu.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_set_posture(session: *mut SkSession, profile: c_int) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        if !(1..=3).contains(&profile) { return Err("posture must be 1, 2, or 3".into()); }
+        s.call(move |w| w.session.set_posture(profile as u32))?;
+        Ok(0)
+    })();
+    report(done, -1)
+}
+
 /// Skate 3's truck tightness: 0 loosest to 1 tightest (Skate 3's own default
 /// is 0.7). Applies on the next engine step.
 #[unsafe(no_mangle)]
@@ -2204,6 +3832,49 @@ pub unsafe extern "C" fn sk_set_trucks(session: *mut SkSession, tightness: f32) 
             w.session.set_truck_tightness(tightness.clamp(0.0, 1.0));
             Ok(())
         })?;
+        Ok(0)
+    })();
+    report(done, -1)
+}
+
+/// Supplies the four D-pad assignments and button edges to the character gesture graph.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_set_character_gestures(
+    session: *mut SkSession, selections: *const u8, held: u8, pressed: u8, neutral: c_int,
+) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        let selections: [u8; 4] = unsafe { slice(selections, 4) }?.try_into().unwrap();
+        if selections.iter().any(|&id| id >= 37) {
+            return Err("invalid character gesture selection".into());
+        }
+        let mut input = s.character.lock().unwrap_or_else(|e| e.into_inner());
+        input.selections = selections;
+        input.held = held & 0x0f;
+        input.pressed |= pressed & 0x0f;
+        input.neutral = neutral != 0;
+        Ok(0)
+    })();
+    report(done, -1)
+}
+
+/// The last published gesture, or -1 while no gesture is active.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_character_gesture(session: *mut SkSession) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        Ok(s.snapshot.character.map_or(-1, |id| id as c_int))
+    })();
+    report(done, -1)
+}
+
+/// Reads a completed snapshot; never waits for an in-flight step.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sk_character_state(session: *mut SkSession, out: *mut SkCharacterState) -> c_int {
+    let done = (|| -> Result<c_int, String> {
+        let s = unsafe { handle(session) }?;
+        let out = unsafe { out.as_mut() }.ok_or("character state output is null")?;
+        *out = s.snapshot.character_state;
         Ok(0)
     })();
     report(done, -1)
@@ -2271,6 +3942,12 @@ pub unsafe extern "C" fn sk_suspend_input(session: *mut SkSession) -> c_int {
         let s = unsafe { handle(session) }?;
         s.call(|w| {
             w.accumulated = 0.;
+            {
+                let mut input = w.character.lock().unwrap_or_else(|e| e.into_inner());
+                input.held = 0;
+                input.pressed = 0;
+                input.neutral = false;
+            }
             w.session.suspend_input();
             Ok(())
         })?;
@@ -2379,8 +4056,13 @@ pub unsafe extern "C" fn sk_get_pose(session: *mut SkSession, out: *mut SkPose) 
     let done = (|| -> Result<c_int, String> {
         let s = unsafe { handle(session) }?;
         let out = unsafe { out.as_mut() }.ok_or("out is null")?;
-        if let Some(pose) = s.fresh.take() {
-            s.store(pose)?;
+        if (s.unpublished || s.fraction.is_some()) && let Some(pose) = s.latest.take() {
+            let previous = s.previous.take();
+            let result = s.store(&pose, previous.as_ref().filter(|_| s.fraction.is_some()), s.fraction.unwrap_or(1.0));
+            s.latest = Some(pose);
+            s.previous = previous;
+            result?;
+            s.unpublished = false;
         }
         *out = s.pose.ok_or("no pose yet: call sk_activate first")?;
         Ok(0)

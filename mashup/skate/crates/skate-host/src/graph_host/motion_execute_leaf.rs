@@ -105,9 +105,7 @@ pub(super) fn execute(
                             suppress_up: physical.suppress_up,
                             force_brake_bypass: physical.force_brake_bypass,
                         };
-                    if let Some(output) = state.update(&mut host.animation, inputs)? {
-                        host.gesture_publication = Some(output);
-                    }
+                    host.gesture_publication = state.update(&mut host.animation, inputs)?;
                 }
             }
             (MotionOperation::EndGesture, _) => {

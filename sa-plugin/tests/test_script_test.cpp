@@ -73,8 +73,12 @@ int main() {
                                                  !Parse("option 3\n", c, error) && !Parse("option 1.5 0\n", c, error));
     Expect("dropkey takes buttons", Parse("dropkey LB X\n", c, error) && c[0].kind == Kind::DropKey && c[0].buttons == (0x0100 | 0x4000) &&
                                         !Parse("dropkey\n", c, error) && !Parse("dropkey Q\n", c, error));
+    Expect("despawn only test actors", Parse("despawn\n",c,error) && c[0].kind==Kind::Despawn && !Parse("despawn all\n",c,error));
     Expect("dropclear", Parse("dropclear\n", c, error) && c[0].kind == Kind::DropClear && !Parse("dropclear all\n", c, error));
 
+    Expect("gesture catalog and slot boundaries", Parse("gesture 0 0\ngesture 36 3\n", c, error) && c.size()==2 && c[0].kind==Kind::Gesture && c[1].args[0]==36 && c[1].args[1]==3);
+    Expect("gesture rejects invalid IDs/slots/fractions", !Parse("gesture 37 0\n", c, error) && !Parse("gesture -1 0\n", c, error) && !Parse("gesture 0 4\n", c, error) && !Parse("gesture 1.5 0\n", c, error));
+    Expect("gesture assertion including inactive", Parse("checkgesture -1\ncheckgesture 36\n", c, error) && c[0].kind==Kind::CheckGesture && !Parse("checkgesture 37\n",c,error));
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

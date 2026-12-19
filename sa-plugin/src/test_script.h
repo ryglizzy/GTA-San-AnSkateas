@@ -42,9 +42,13 @@
 //   dropkey ls=0,1 for=90     the menu's left stick (-1..1) held 90 frames
 //   weapon 22 200             gives CJ a weapon (type, ammo) and takes it out
 //   ped 7 10 0                a pedestrian (model) 10 m ahead, 0 m left
+//   despawn                   removes only the test peds and last test car
 //   pedlog                    logs the health of the peds `ped` made
 //   aimhold RB LB rs=0.5,0    holds aiming buttons/right stick until the next
 //                             aimhold (`aimhold none` lets go); doesn't wait
+//   gesture ID SLOT           test-only assignment (ID 0-36, D-pad slot 0-3);
+//                             input still travels through UpdateCustomization
+//   checkgesture ID           assert current native gesture (-1 means inactive)
 //   gtaanim 15 224 0.2        GTA's animation (group, id) held at 0.2 s on CJ on foot; logs
 //                             each hand's gun roll from upright (reference poses)
 //   skill 69 1000             sets a weapon skill stat (69 pistol, 73 sawn-off, 75 micro SMG;
@@ -77,7 +81,7 @@
 #include <vector>
 
 struct TestCommand {
-    enum class Kind { Load, Place, Clock, Weather, Tuning, Wait, Skate, Unskate, Restart, Respawn, Car, Pad, Shoot, Screen, Radio, Env, Find, DumpWorld, Wanted, MenuTour, Drop, DropClear, Option, DropKey, Weapon, Ped, PedLog, Driver, AimHold, TowCar, Drive, Roll, GtaAnim, Skill, Replay, SaveGame, DropLog, Quit };
+    enum class Kind { Despawn, Load, Place, Clock, Weather, Tuning, Wait, Skate, Unskate, Restart, Respawn, Car, Pad, Shoot, Screen, Radio, Env, Find, DumpWorld, Wanted, MenuTour, Drop, DropClear, Option, DropKey, Weapon, Ped, PedLog, Driver, AimHold, TowCar, Drive, Roll, GtaAnim, Skill, Replay, SaveGame, DropLog, Gesture, CheckGesture, Quit };
     Kind kind = Kind::Quit;
     int line = 0;
     int count = 0;       // Load: slot; Wait: frames; Pad: engine steps
@@ -253,6 +257,13 @@ inline bool ParseTestScript(const std::string& text, std::vector<TestCommand>& o
             if (!args(6) || c.args[0] < 0.f || c.args[0] != std::floor(c.args[0])) {
                 return fail("drop takes a kind number, metres ahead and left, and yaw pitch roll in degrees");
             }
+        } else if (verb == "gesture") {
+            c.kind = Kind::Gesture;
+            if (!args(2) || c.args[0] < 0 || c.args[0] > 36 || c.args[0] != std::floor(c.args[0]) ||
+                c.args[1] < 0 || c.args[1] > 3 || c.args[1] != std::floor(c.args[1])) return fail("gesture takes native ID 0-36 and D-pad slot 0-3");
+        } else if (verb == "checkgesture") {
+            c.kind = Kind::CheckGesture;
+            if (!args(1) || c.args[0] < -1 || c.args[0] > 36 || c.args[0] != std::floor(c.args[0])) return fail("checkgesture takes native ID -1-36");
         } else if (verb == "option") {
             c.kind = Kind::Option;
             if (!args(2) || c.args[0] < 0.f || c.args[1] < 0.f || c.args[0] != std::floor(c.args[0]) || c.args[1] != std::floor(c.args[1])) {
@@ -308,6 +319,9 @@ inline bool ParseTestScript(const std::string& text, std::vector<TestCommand>& o
                     return fail("aimhold takes buttons, rs=x,y, ls=x,y or none");
                 }
             }
+        } else if (verb == "despawn") {
+            c.kind=Kind::Despawn;
+            if(w.size()!=1)return fail("despawn takes nothing (test actors only)");
         } else if (verb == "replay") {
             c.kind = Kind::Replay;
             bool valued = w.size() == 3 && (w[1] == "camera" || w[1] == "seek" || w[1] == "speed" || w[1] == "clipspeed" || w[1] == "clipeffect") && Number(w[2], c.args[0]);

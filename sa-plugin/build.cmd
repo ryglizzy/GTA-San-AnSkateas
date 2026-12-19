@@ -22,6 +22,10 @@ cl /nologo /std:c++latest /EHsc /W3 /Fobuild\ /Fe:build\test_script_test.exe tes
 build\test_script_test.exe || exit /b 1
 cl /nologo /std:c++latest /EHsc /W3 /Fobuild\ /Fe:build\drop_place_test.exe tests\drop_place_test.cpp || exit /b 1
 build\drop_place_test.exe || exit /b 1
+cl /nologo /std:c++latest /EHsc /W3 /Fobuild\ /Fe:build\affine_interpolation_test.exe tests\affine_interpolation_test.cpp || exit /b 1
+build\affine_interpolation_test.exe || exit /b 1
+cl /nologo /std:c++latest /EHsc /W3 /Fobuild\ /Fe:build\replay_world_test.exe tests\replay_world_test.cpp || exit /b 1
+build\replay_world_test.exe || exit /b 1
 rem Same settings as plugin-sdk's own SA release projects (static CRT,
 rem C++latest, LTCG, NDEBUG: without it plugin-sdk's asserts kept their source
 rem paths, the builder's user folder included, in the ASI).

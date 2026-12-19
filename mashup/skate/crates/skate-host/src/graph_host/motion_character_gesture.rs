@@ -45,6 +45,7 @@ pub struct CharacterGesture {
     stage: i32,
     direction: i32,
     hands: i32,
+    gesture: u32,
 }
 impl Default for CharacterGesture {
     fn default() -> Self {
@@ -52,6 +53,11 @@ impl Default for CharacterGesture {
     }
 }
 impl CharacterGesture {
+    /// Read-only diagnostics; lifecycle decisions remain in update/end.
+    pub(crate) fn phase(&self) -> Option<[i32; 3]> {
+        self.active.then_some([self.stage, self.hands, self.direction])
+    }
+
     ///82BAAE70/7C/88/8C: no channel is owned until a real gesture starts.
     pub fn new() -> Self {
         Self {
@@ -59,6 +65,7 @@ impl CharacterGesture {
             stage: -1,
             direction: -1,
             hands: -1,
+            gesture: 0,
         }
     }
 
@@ -107,7 +114,8 @@ impl CharacterGesture {
             && (self.direction == -1 || !held[self.direction as usize])
             && (!self.active || selected != self.direction);
         if start {
-            let name = animation_name(selected, hands, 0, input.selections)?;
+            self.gesture = selection(selected, input.selections)?;
+            let name = animation_name(self.gesture, hands, 0)?;
             self.direction = selected;
             self.stage = 0;
             let transition = TransitionSettings {
@@ -154,9 +162,9 @@ impl CharacterGesture {
                     && animation.channels.remaining(channel) < TENTH
                 {
                     match self.stage {
-                        0 => self.next_stage(animation, &input, 1)?,
+                        0 => self.next_stage(animation, 1)?,
                         1 if !held[self.direction as usize] => {
-                            self.next_stage(animation, &input, 2)?
+                            self.next_stage(animation, 2)?
                         }
                         2 => {
                             self.stage = -1;
@@ -170,7 +178,6 @@ impl CharacterGesture {
         if !self.active {
             return Ok(None);
         }
-        let gesture = selection(self.direction, input.selections)?;
         animation.set_attribute(SettableAttribute {
             name: encode(b"GstrDistToCog"),
             value: if input.state_offboard75 {
@@ -182,7 +189,7 @@ impl CharacterGesture {
             sequence_id: -1,
         });
         Ok(Some(GesturePublication {
-            gesture,
+            gesture: self.gesture,
             down: self.direction == 3,
         }))
     }
@@ -190,10 +197,9 @@ impl CharacterGesture {
     fn next_stage(
         &mut self,
         animation: &mut MotionAnimation,
-        input: &CharacterGestureInputs<'_>,
         stage: i32,
     ) -> Result<(), String> {
-        let name = animation_name(self.direction, self.hands, stage, input.selections)?;
+        let name = animation_name(self.gesture, self.hands, stage)?;
         self.stage = stage;
         //82BAAED8 -> channel virtual20=82D1D030 chooses embedded Sequence,
         //vtable8231E1F8. It waits for the old clip's actual end; it is not a
@@ -285,13 +291,7 @@ fn selection(direction: i32, selections: Option<[u32; 4]>) -> Result<u32, String
     };
     Ok(selections.ok_or("CharacterGesture needs the actual skater gesture selections")?[index])
 }
-fn animation_name(
-    direction: i32,
-    hands: i32,
-    stage: i32,
-    selections: Option<[u32; 4]>,
-) -> Result<String, String> {
-    let id = selection(direction, selections)?;
+fn animation_name(id: u32, hands: i32, stage: i32) -> Result<String, String> {
     let prefix = NAMES
         .get(id as usize)
         .ok_or_else(|| format!("Invalid stock gesture selection {id}"))?;
@@ -341,3 +341,76 @@ const NAMES: [&str; 37] = [
     "B_GSTR_WINGS",
     "B_GSTR_YARDSALE",
 ];
+
+#[cfg(feature = "character-gesture-self-test")]
+mod stock_verification {
+    use super::*;
+
+    pub(super) fn verify(root: &std::path::Path) {
+        let banks = skate_data::animation_banks::AnimationBanks::load(root).unwrap();
+        let evaluator = crate::animation_pose::PoseEvaluator::from_banks(&banks).unwrap();
+        let mut animation = MotionAnimation::from_metadata(banks.metadata().unwrap());
+        animation.set_hierarchy(&evaluator.frames.bone_names, &evaluator.frames.mirror_indices).unwrap();
+        let mut intents = IntentMap::new();
+        let mut completed = 0;
+        // Isolated graph fixtures exercise all authored hand clips. These
+        // fixtures do not claim that every hand is free in live gameplay.
+        for mirrored in [false, true] {
+        for (hands, busy) in [(0, [0, 0]), (1, [0, 1]), (2, [1, 0])] {
+            for id in 0..37 {
+                animation.reset_from_stock();
+                animation.skater_animation_flags = Some(if mirrored { 0x4000_0000 } else { 0 });
+                let mut gesture = CharacterGesture::new();
+                let mut phases = 0;
+                let mut ended = false;
+                for tick in 0..360 {
+                    intents.clear();
+                    if tick == 0 { intents.insert("GestureUpStart", 1.0); }
+                    if tick < 90 { intents.insert("GestureUpHeld", 1.0); }
+                    let publication = gesture.update(&mut animation, CharacterGestureInputs {
+                        motion_intents: &intents, busy_hands: busy, filtered_state: 1,
+                        ground321: true, board_held311: false, state_offboard75: false,
+                        distance_to_cog: 1.0, selections: Some([id; 4]),
+                        suppress_up: false, force_brake_bypass: false,
+                    }).unwrap_or_else(|error| panic!("id={id} hands={hands}: {error}"));
+                    if let Some(p) = publication {
+                        assert_eq!(p.gesture, id);
+                        let [stage, actual_hands, _] = gesture.phase().unwrap();
+                        assert_eq!(actual_hands, hands);
+                        phases |= 1 << stage;
+                    } else if tick > 90 && phases != 0 { ended = true; break; }
+                    animation.apply_parameters().unwrap();
+                    animation.advance(1.0 / 60.0, 0.0);
+                }
+                assert!(ended && phases == 7, "id={id} hands={hands}: phases={phases} ended={ended}");
+                completed += 1;
+            }
+        }
+        }
+        for (busy, category, ground, board, expected) in [
+            ([0, 0], 1, true, false, 0), ([0, 1], 1, true, false, 1),
+            ([1, 0], 1, true, false, 2), ([1, 1], 1, true, false, -1),
+            ([0, 0], 6, false, true, 2), ([0, 0], 7, false, false, 0),
+        ] {
+            animation.reset_from_stock(); intents.clear();
+            let input = CharacterGestureInputs { motion_intents: &intents, busy_hands: busy,
+                filtered_state: category, ground321: ground, board_held311: board,
+                state_offboard75: category == 6 || category == 7, distance_to_cog: 1.0,
+                selections: Some([0; 4]), suppress_up: false, force_brake_bypass: false };
+            assert_eq!(select_hands(&animation, &input), expected);
+        }
+        for action in ["OB_Mount", "OB_Dismount"] {
+            intents.clear(); intents.insert(action, 1.0);
+            let input = CharacterGestureInputs { motion_intents: &intents, busy_hands: [0, 0],
+                filtered_state: 6, ground321: false, board_held311: true, state_offboard75: true,
+                distance_to_cog: 1.0, selections: Some([0; 4]), suppress_up: false, force_brake_bypass: false };
+            assert_eq!(select_hands(&animation, &input), -1);
+        }
+        println!("PASS: {completed}/222 authored BOTH/RIGHT/LEFT entry-cycle-exit variants across both mirror flags and native hand/mount restrictions");
+    }
+}
+
+#[cfg(feature = "character-gesture-self-test")]
+pub(crate) fn verify_stock_hand_variants(root: &std::path::Path) {
+    stock_verification::verify(root);
+}
