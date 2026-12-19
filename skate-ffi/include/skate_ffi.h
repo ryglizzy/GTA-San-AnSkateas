@@ -67,6 +67,22 @@ typedef struct SkWorldInfo {
     float build_ms;
 } SkWorldInfo;
 
+/* Native character diagnostics from the last completed engine snapshot.
+ * channels: bits 0..5 = Both, Right, Left, RetrieveBoard, Shove, WipeoutPushOff.
+ * flags: bits 0..6 = OB_Mount, OB_Dismount, ForceBrake, suppress_up,
+ * force_brake_bypass, ground321, state_offboard75.
+ * end_calls counts explicit native EndGesture/suspend teardown calls; it is
+ * diagnostic and is not a count of successfully performed gestures.
+ * stage: -1 inactive, 0 INTO, 1 CYC, 2 OUT. hands: -1/0 BOTH/1 RIGHT/2 LEFT.
+ * direction: -1 inactive, 0 LEFT, 1 RIGHT, 2 UP, 3 DOWN. */
+typedef struct SkCharacterState {
+    uint32_t state, filtered_state, board_held, busy_hands[2];
+    uint32_t channels, flags, end_calls;
+    int32_t gesture, stage, hands, direction;
+} SkCharacterState;
+typedef char sk_character_state_size_check[sizeof(SkCharacterState) == 48 ? 1 : -1];
+SK_API int SK_CALL sk_character_state(SkSession* session, SkCharacterState* out);
+
 /* A host skeleton bone for sk_rig_setup. */
 typedef struct SkRigBone {
     const char* skate;       /* Skate bone it follows; NULL: rides on its parent */
@@ -204,6 +220,28 @@ SK_API int SK_CALL sk_objects_set(SkSession* session, const SkObject* objects, u
  * turns the host model's forward onto the skater's (pi for SA peds). Then
  * sk_rig_pose writes one world matrix per bone (16 floats, column-major)
  * for the latest pose and returns how many it wrote. */
+/* Render-only: five floats: native left/right support weights, world deck normal. */
+SK_API int SK_CALL sk_foot_support(SkSession* session, float* out);
+/* Authored push observation. Counters accumulate per native tick; anatomical feet. */
+typedef struct SkPushState {
+    uint32_t active;
+    int32_t contact_foot; /* -1: no ground stroke, 0: left, 1: right */
+    uint32_t contacts[2];
+    float speed;
+} SkPushState;
+typedef char sk_push_state_size_check[sizeof(SkPushState) == 20 ? 1 : -1];
+SK_API int SK_CALL sk_push_state(SkSession* session, SkPushState* out);
+/* Left/right visual push contact weights and time offset from SkPose.tick (in ticks). */
+SK_API int SK_CALL sk_pose_contacts(SkSession* session, float out[3]);
+/* Left/right trick-plant weights, then the native contact point and normal in
+ * host space. A zero normal asks the host to sample the surface under the foot. */
+SK_API int SK_CALL sk_ground_plant(SkSession* session, float out[8]);
+/* Two records of seven floats: grip weight, deck-local point, hand-local palm.
+ * Returns the deck joint index, or -1 when there is no replay grip. */
+SK_API int SK_CALL sk_replay_grips(SkSession* session, float out[14]);
+/* 1 during native ground anticipation (excluding hippy jump), 0 otherwise, -1 on error. */
+SK_API int SK_CALL sk_preparing_pop(SkSession* session);
+
 SK_API int SK_CALL sk_rig_setup(SkSession* session, const SkRigBone* bones, uint32_t count, float facing_yaw);
 SK_API int SK_CALL sk_rig_pose(SkSession* session, float* out, uint32_t count);
 /* facing_yaw = NAN measures the turn from both skeletons' body frames
@@ -278,6 +316,14 @@ SK_API int SK_CALL sk_suspend_input(SkSession* session);
  * RT works as RB, the plant). 0 gives everything back. */
 SK_API int SK_CALL sk_set_input_filter(SkSession* session, unsigned int flags);
 
+/* Native character gestures. Selections are catalog IDs (0-36) in Up, Down,
+ * Left, Right order. The low four bits of held/pressed use that order.
+ * A nonzero neutral flag advances animation with skating controls released. */
+SK_API int SK_CALL sk_set_character_gestures(SkSession* session, const uint8_t selections[4],
+                                             uint8_t held, uint8_t pressed, int neutral);
+/* Last native gesture ID, or -1 with no gesture active. */
+SK_API int SK_CALL sk_character_gesture(SkSession* session);
+
 /* Skitching: hold the skater onto a moving vehicle. Each engine step pulls
  * the board toward velocity[3] (host units/s) plus gain (1/s) x its
  * horizontal distance from target[3] (host space), by at most max_accel
@@ -296,6 +342,8 @@ SK_API int SK_CALL sk_set_trucks(SkSession* session, float tightness);
 /* Skate 3's stance: goofy nonzero (right foot forward), zero regular (left
  * foot forward). Call while not skating; it lasts until changed. */
 SK_API int SK_CALL sk_set_stance(SkSession* session, int goofy);
+/* Authored posture profile: 1 Stiff, 2 Slouch, 3 Buff; invalid values fail. */
+SK_API int SK_CALL sk_set_posture(SkSession* session, int profile);
 SK_API float SK_CALL sk_period(SkSession* session); /* seconds; -1 on failure */
 SK_API int SK_CALL sk_set_aspect_ratio(SkSession* session, float aspect_ratio);
 
@@ -315,6 +363,8 @@ SK_API int SK_CALL sk_replay_clear(SkSession* session);
  * sk_board_pose_joints poses the board from joints as sk_board_joints wrote
  * them (count of them), into out as sk_board_pose does. Call sk_board_mesh
  * first. */
+/* Bind-mesh joint pivots: 3 floats each; query count with NULL, 0. */
+SK_API int SK_CALL sk_board_pivots(SkSession* session, float* out, uint32_t max);
 SK_API int SK_CALL sk_board_joints(SkSession* session, float* out, uint32_t max);
 SK_API int SK_CALL sk_board_pose_joints(SkSession* session, const float* joints, uint32_t count, float* out, uint32_t max_vertices);
 

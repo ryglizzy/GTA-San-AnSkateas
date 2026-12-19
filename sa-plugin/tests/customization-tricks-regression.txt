@@ -1,0 +1,91 @@
+load 2
+place 2050 -2494 13.6 90
+clock 12 0
+weather 1
+wait 75
+aimhold LB BACK
+wait 12
+aimhold none
+screen customization-on-foot
+aimhold UP
+wait 4
+aimhold none
+aimhold RIGHT
+wait 5
+aimhold none
+wait 2
+aimhold UP
+wait 4
+aimhold none
+aimhold RIGHT
+wait 5
+aimhold none
+wait 2
+aimhold UP
+wait 4
+aimhold none
+aimhold RIGHT
+wait 15
+aimhold none
+screen customization-outfit
+aimhold B
+wait 5
+aimhold none
+skate
+idle 85
+aimhold LB BACK
+wait 8
+aimhold none
+aimhold RIGHT
+wait 7
+aimhold none
+wait 2
+aimhold UP
+wait 4
+aimhold none
+wait 2
+aimhold UP
+wait 4
+aimhold none
+aimhold RIGHT
+wait 4
+aimhold none
+aimhold X
+wait 24
+screen customization-gesture
+aimhold none
+aimhold B
+wait 4
+aimhold none
+idle 50
+aimhold LEFT
+idle 24
+aimhold none
+screen gesture-on-board
+idle 100
+aimhold BACK
+wait 10
+screen replay-back-alone
+aimhold none
+replay close
+
+respawn 1990 -2494 18.2 90
+idle 12
+pad 8 lt=1 rt=1
+pad 25 B lt=1 rt=1
+shoot preserved-superdude angles=45 dist=3.3 aim=1 height=0.2
+idle 15
+respawn 1990 -2494 18.2 90
+idle 12
+pad 8 rt=1
+pad 24 B rt=1
+shoot preserved-christ-air angles=45 dist=3.3 aim=1 height=0.2
+respawn 1990 -2494 13.6 90
+idle 85
+pad 20 rs=0,-1
+pad 3 rs=-1,0.5
+idle 10
+shoot preserved-kickflip angles=45 dist=3.3 aim=1 height=0.2
+idle 100
+unskate
+quit

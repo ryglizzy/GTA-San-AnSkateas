@@ -4,6 +4,9 @@ version="0.1.0"
 edition="2024"
 publish=false
 [workspace]
+[features]
+# Local asset verification only; disabled in normal game/DLL builds.
+character-gesture-self-test=[]
 [dependencies]
 bevy={version="0.19",default-features=false,features=["std","multi_threaded","bevy_log"]}
 skate-core={path="../skate-core"}

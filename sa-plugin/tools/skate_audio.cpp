@@ -349,6 +349,14 @@ const Pick kPicks[] = {
     {"seam_5", Source::Abk, "Seams_Bank.abk", 13, false},
     {"seam_6", Source::Abk, "Seams_Bank.abk", 16, false},
     {"pop_1", Source::Splc, "Skate_Collisions.bnk", 556, false},
+    // Shoe-contact variants. These subsongs match converted bank entries
+    // 0000..0005; material-specific routing is not implemented by the host.
+    {"push_shoe_1", Source::Abk, "fstep_skateshoe1_sm.abk", 1, false},
+    {"push_shoe_2", Source::Abk, "fstep_skateshoe1_sm.abk", 2, false},
+    {"push_shoe_3", Source::Abk, "fstep_skateshoe1_sm.abk", 3, false},
+    {"push_shoe_4", Source::Abk, "fstep_skateshoe1_sm.abk", 4, false},
+    {"push_shoe_5", Source::Abk, "fstep_skateshoe1_sm.abk", 5, false},
+    {"push_shoe_6", Source::Abk, "fstep_skateshoe1_sm.abk", 6, false},
     {"pop_2", Source::Splc, "Skate_Collisions.bnk", 559, false},
     {"pop_3", Source::Splc, "Skate_Collisions.bnk", 561, false},
     {"pop_4", Source::Splc, "Skate_Collisions.bnk", 562, false},

@@ -1,0 +1,39 @@
+load 2
+place 2050 -2494 13.6 90
+clock 12 0
+weather 1
+wait 80
+env SK_TEST_FOOT_BASELINE 1
+skate
+idle 130
+shoot foot-before angles=90 dist=1.1 target=0.15 height=0.25
+env SK_TEST_FOOT_BASELINE 0
+idle 80
+shoot foot-after angles=90 dist=1.1 target=0.15 height=0.25
+pad 90 A
+idle 90
+shoot rolling-feet angles=90 dist=1.4 target=0.2 height=0.25
+pad 25 rs=0,-1
+pad 3 rs=0,1
+idle 12
+shoot ollie-feet angles=90 dist=2.2 target=0.6 height=0.2
+idle 100
+unskate
+option 6 0
+skate
+idle 100
+shoot regular-feet angles=90 dist=1.1 target=0.15 height=0.25
+pad 70 A
+idle 70
+aimhold BACK
+wait 10
+aimhold none
+replay seek 2.008
+wait 15
+screen replay-fractional
+replay play
+wait 45
+screen replay-moving
+replay close
+unskate
+quit

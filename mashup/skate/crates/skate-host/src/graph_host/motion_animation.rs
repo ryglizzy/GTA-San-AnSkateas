@@ -45,6 +45,14 @@ pub struct MotionAnimation {
     property: AdvanceResult,
 }
 impl MotionAnimation {
+    /// Profile edit from the host pause menu. Refresh eligible active wrappers
+    /// without restarting clocks, graphs, channels, or the physical skater.
+    pub fn set_posture_profile(&mut self, profile: u32) -> Result<(), String> {
+        let pose = PosturePose::from_profile(profile).ok_or("Posture must be Stiff (1), Slouch (2), or Buff (3)")?;
+        self.posture.set_profile(profile);
+        if let Some(tree) = &mut self.current { refresh_posture(tree, pose); }
+        Ok(())
+    }
     #[cfg(test)]
     pub fn seek_current_fraction(&mut self, fraction: f32) {
         if let Some(tree) = &mut self.current { tree.set_time(tree.length() * fraction); }
@@ -350,6 +358,20 @@ impl MotionAnimation {
             mirror_modes,
             attribute_mirror: self.attribute_mirror.clone(),
         })
+    }
+}
+fn refresh_posture(tree: &mut PlaybackTree, pose: PosturePose) {
+    match tree {
+        PlaybackTree::BindPose { posture, .. } => {
+            // None also represents authored applyPosture=false. Never enable it
+            // on excluded motions, or on the separate character channels.
+            if posture.is_some() { *posture = Some(pose); }
+        }
+        PlaybackTree::Transition(t) => { refresh_posture(&mut t.from, pose); refresh_posture(&mut t.to, pose); }
+        PlaybackTree::PhaseBlend(t) => for child in &mut t.children { refresh_posture(child, pose); },
+        PlaybackTree::BlendSpace(t) => for child in &mut t.children { refresh_posture(child, pose); },
+        PlaybackTree::SelectionSpace(t) => for child in &mut t.candidates { refresh_posture(&mut child.tree, pose); },
+        PlaybackTree::Clip { .. } => {}
     }
 }
 fn has_transition(tree: &PlaybackTree) -> bool {
